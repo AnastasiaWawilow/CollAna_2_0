@@ -1,0 +1,105 @@
+<div class="page-wrapper d-flex flex-column min-vh-100">
+  <!-- NAVBAR -->
+  <nav class="navbar navbar-expand-md navbar-dark bg-dark abc-main">
+    <div class="container-fluid px-3">
+
+      <!-- LOGO + COLLATION -->
+      <div class="d-flex align-items-center gap-2">
+
+        <!-- LOGO -->
+        <a class="navbar-brand fw-semibold logo me-0"
+           routerLink="/overview">
+          <svg xmlns="http://www.w3.org/2000/svg"
+               class="logo-svg">
+            <defs>
+              <linearGradient id="goldGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#BF953F" />
+                <stop offset="25%" stop-color="#FCF6BA" />
+                <stop offset="50%" stop-color="#D4AF37" />
+                <stop offset="75%" stop-color="#FBF5B7" />
+                <stop offset="100%" stop-color="#AA771C" />
+              </linearGradient>
+
+              <style>
+                .logo-text {
+                  font-family: 'Didot', 'Bodoni MT', 'Times New Roman', serif;
+                  font-size: 30px;
+                  fill: url(#goldGradient);
+                  letter-spacing: 1px;
+                }
+              </style>
+            </defs>
+
+            <text x="0" y="30" class="logo-text">CollAna</text>
+          </svg>
+        </a>
+
+        <!-- COLLATION -->
+        <ul class="navbar-nav mb-0">
+          <li class="nav-item">
+            <a routerLink="/collation"
+               routerLinkActive="active"
+               class="btn btn-gold d-flex align-items-center">
+              <i class="fas fa-window-restore me-1"></i>
+              <span class="d-none d-sm-inline">Collation</span>
+            </a>
+          </li>
+        </ul>
+
+      </div>
+
+      <!-- TOGGLER -->
+      <button class="navbar-toggler ms-auto"
+              type="button"
+              data-bs-toggle="collapse"
+              data-bs-target="#mainNav">
+        <span class="navbar-toggler-icon"></span>
+      </button>
+
+      <!-- RECHTS -->
+      <div class="collapse navbar-collapse" id="mainNav">
+        <ul class="navbar-nav ms-md-auto align-items-start align-items-md-center gap-2 mt-3 mt-md-0">
+          <li class="nav-item">
+            <a routerLink="/publishing"
+               routerLinkActive="active"
+               class="btn btn-gold d-flex align-items-center">
+              <i class="fas fa-book me-1"></i>
+              <span class="d-none d-sm-inline">Publishing</span>
+            </a>
+          </li>
+          <li class="nav-item">
+            <a routerLink="/help"
+               routerLinkActive="active"
+               class="btn btn-gold d-flex align-items-center">
+              <i class="fas fa-question me-1"></i>
+              <span class="d-none d-sm-inline">Help</span>
+            </a>
+          </li>
+        </ul>
+      </div>
+
+    </div>
+  </nav>
+
+  <!-- MAIN -->
+  <main class="flex-fill container my-4">
+    <router-outlet></router-outlet>
+  </main>
+
+  <!-- FOOTER -->
+  <footer class="bg-dark text-white py-3 mt-auto">
+    <div class="container text-center small">
+      <p class="mb-1">
+        &copy; CollAna – Collationierungs- und Analysetool für Musikdrucke
+      </p>
+      <p class="mb-0">
+        Entwickelt von <strong>Anastasia Wawilow</strong><br>
+        <a href="https://zenmem.uni-paderborn.de"
+           target="_blank"
+           class="text-decoration-none text-primary">
+          zenmem.uni-paderborn.de
+        </a>
+      </p>
+    </div>
+  </footer>
+</div>
