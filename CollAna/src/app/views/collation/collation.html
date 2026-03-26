@@ -1,23 +1,23 @@
 <nav class="navbar navbar-light" style="background-color: #e3f2fd;">
   <div class="loading" [hidden]="true" id="loader">Loading&#8230;</div>
 
-  <!--<ul ngbNav #nav="ngbNav" class="nav-tabs justify-content-center">-->
+  <ul ngbNav #nav="ngbNav" class="nav-tabs justify-content-center">
     <!-- Import Dropdown -->
-    <!--<li ngbDropdown class="nav-item">
+    <li ngbDropdown class="nav-item">
       <button type="button" class="nav-link" ngbDropdownToggle>Import</button>
       <div ngbDropdownMenu class="p-2">
-        <div class="mb-2">
+        <!--<div class="mb-2">
           <fileservice (complete)="import()"></fileservice>
-        </div>
+        </div>-->
         <div class="upload-section">
-          <label for="file-upload" class="btn btn-sm btn-outline-primary w-100">
+          <!--<label for="file-upload" class="btn btn-sm btn-outline-primary w-100">
             <i class="fa fa-cloud-upload"></i> Project
-          </label>
-          <input id="file-upload" type="file" class="d-none"
-                 (change)="importJson($any($event.target).files, addToCanvas)"/>
+          </label>-->
+          <!--<input id="file-upload" type="file" class="d-none"
+                 (change)="importJson($any($event.target).files, addToCanvas)"/>-->
         </div>
       </div>
-    </li>-->
+    </li>
 
     <!-- Export Dropdown -->
     <!--  <li ngbDropdown class="nav-item">
@@ -39,51 +39,51 @@
 
 <div class="main-content" style="font-size:20px">
   <!-- Neue Angular Control Flow Syntax @if -->
-  @if (faksimiles().length > 0) {
-  <div class="container-fluid d-flex justify-content-between">
+  <!-- @if (faksimiles().length > 0) {
+  <div class="container-fluid d-flex justify-content-between">-->
 
     <!-- Canvas Bereich -->
     <div id="capture" class="canvas_div flex-grow-1 d-flex flex-column gap-2" style="width: 93%;">
-      @for (a of faksimiles(); track a.ID) {
-  <!--<div [id]="'card-div' + a.ID">
-    <div [id]="'card-block' + a.ID"
-         class="ol-boxnew resize"
-         cdkDrag
-         (cdkDragMoved)="drag_maxi_block_Moved($event, a)"
-         (cdkDragStarted)="drag_maxi_block_Started($event, a)"
-         [style.border-color]="a.Color">
+      <!--  @for (a of faksimiles(); track a.ID) {
+      <div [id]="'card-div' + a.ID">
+      <div [id]="'card-block' + a.ID"
+           class="ol-boxnew resize"
+           cdkDrag
+           (cdkDragMoved)="drag_maxi_block_Moved($event, a)"
+           (cdkDragStarted)="drag_maxi_block_Started($event, a)"
+           [style.border-color]="a.Color">
 
-      <div class="example-handle" cdkDragHandle>
-        <svg width="24px" fill="currentColor" viewBox="0 0 24 24">
-          <path d="M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2l-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z"></path>
-        </svg>
-      </div>
-    </div>-->
+        <div class="example-handle" cdkDragHandle>
+          <svg width="24px" fill="currentColor" viewBox="0 0 24 24">
+            <path d="M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2l-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z"></path>
+          </svg>
+        </div>
+      </div>-->
   <!-- <div [id]="'overlay' + a.ID"></div>
    <div [id]="'overlay_zoom' + a.ID"></div>
- </div>-->
-  }
+ </div>
+  }-->
   </div>
 
   <!-- Mini Preview Sidebar -->
   <div class="faksimile-mini-boundary" style="width: 5%;">
     <div class="d-flex flex-column gap-2">
-      @for (a of faksimiles(); track a.ID; let i = $index) {
-  <!--<div [id]="'mini-card-canvas' + a.ID"
-       class="faksimile-box text"
-       cdkDrag
-       cdkDragBoundary=".faksimile-mini-boundary"
-       cdkDragLockAxis="y"
-       [style.border-color]="a.Color"
-       [style.color]="a.Color"
-       (cdkDragStarted)="drag_mini_block_Started($event, a)"
-       (cdkDragMoved)="drag_mini_block_Moved($event, a)"
-       (cdkDragEnded)="drag_mini_block_Ended($event, a)">
-  </div>-->
-  }
+      <!-- @for (a of faksimiles(); track a.ID; let i = $index) {
+        <div [id]="'mini-card-canvas' + a.ID"
+        class="faksimile-box text"
+        cdkDrag
+        cdkDragBoundary=".faksimile-mini-boundary"
+        cdkDragLockAxis="y"
+        [style.border-color]="a.Color"
+        [style.color]="a.Color"
+        (cdkDragStarted)="drag_mini_block_Started($event, a)"
+        (cdkDragMoved)="drag_mini_block_Moved($event, a)"
+        (cdkDragEnded)="drag_mini_block_Ended($event, a)">
+   </div>
+  }-->
   </div>
 </div>
 
 </div>
-  }
-</div>
+  <!--}-->
+<!--</div>-->

@@ -1,8 +1,10 @@
 import { Component } from '@angular/core';
+import { NgbDropdownModule, NgbNavModule } from '@ng-bootstrap/ng-bootstrap';
 
 @Component({
   selector: 'app-collation',
-  imports: [],
+  standalone: true,
+  imports: [NgbDropdownModule, NgbNavModule],
   templateUrl: './collation.html',
   styleUrl: './collation.css',
 })
