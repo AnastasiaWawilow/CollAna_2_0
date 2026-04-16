@@ -1,5 +1,23 @@
-import { Component, HostListener } from '@angular/core';
+import {ChangeDetectorRef, Component, HostListener} from '@angular/core';
 import { NgbDropdownModule, NgbNavModule } from '@ng-bootstrap/ng-bootstrap';
+import * as pdfjsLib from 'pdfjs-dist';
+
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.mjs',
+  import.meta.url
+).toString();
+
+export interface CanvasItem {
+  id: string;
+  type: 'image' | 'pdf';
+  fileName: string;      // neu
+  src?: string;
+  pdfDoc?: any;
+  currentPage: number;
+  totalPages: number;
+  canvasId: string;
+}
 
 @Component({
   selector: 'app-collation',
@@ -14,11 +32,11 @@ export class Collation {
   contextMenuX = 0;
   contextMenuY = 0;
   contextMenuFaksimile: any = null;
+  isLoading = false;
 
-  inc_index = 100;
-  mini_old_boundingClientRect: any;
-  maxi_old_boundingClientRect: any;
-
+  items: CanvasItem[] = [];
+  private itemCounter = 0;
+  constructor(private cdr: ChangeDetectorRef) {}
   @HostListener('document:click')
   closeContextMenu(): void {
     this.contextMenuVisible = false;
@@ -34,54 +52,119 @@ export class Collation {
 
   onContextAction(action: string, faksimile: any | null): void {
     this.contextMenuVisible = false;
-
     switch (action) {
-      case 'import-project':       this.triggerImport();        break;
-      case 'export-image-project': /* this.export(); */         break;
-      case 'export-pdf':           /* this.exportAsPDF(); */    break;
-      case 'export-single-image':  /* this.exportAsSingleImage(); */ break;
+      case 'import-project': this.triggerImport(); break;
+      case 'export-image-project': break;
+      case 'export-pdf':           break;
+      case 'export-single-image':  break;
     }
   }
 
   triggerImport(): void {
     document.getElementById('import-file-input')?.click();
   }
-  isLoading = false;
 
   private setLoading(state: boolean): void {
     this.isLoading = state;
   }
 
-  importJson(files: FileList): void {
-    this.setLoading(true);
-    const reader = new FileReader();
-    reader.onload = (e) => this.addToCanvas(e.target!.result as string);
-    reader.readAsText(files[0]);
+  onFileSelected(files: FileList): void {
+    if (!files || files.length === 0) return;
+    const file = files[0];
+    const ext = file.name.split('.').pop()?.toLowerCase();
+
+    if (ext === 'pdf') {
+      this.loadPDF(file);
+    } else if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') {
+      this.loadImage(file);
+    } else {
+      alert('Nur PNG, JPG und PDF werden unterstützt.');
+    }
+
+    // Input zurücksetzen damit dieselbe Datei nochmal gewählt werden kann
+    (document.getElementById('import-file-input') as HTMLInputElement).value = '';
   }
 
-  addToCanvas = (data: string): void => {
-    const jsonData: { name: string; image: string }[] = JSON.parse(data);
-    let i = 0;
-    const interval = setInterval(() => {
-      // this.fileComponent.importJsonImage(jsonData[i].name, jsonData[i].image);
-      if (++i === jsonData.length) {
-        clearInterval(interval);
+  private loadImage(file: File): void {
+    this.setLoading(true);
+    const id = 'item-' + (++this.itemCounter);
+    this.items.push({
+      id,
+      type: 'image',
+      fileName: file.name,
+      src: URL.createObjectURL(file),  // sofort, kein FileReader nötig
+      currentPage: 1,
+      totalPages: 1,
+      canvasId: 'canvas-' + id
+    });
+    this.setLoading(false);
+  }
+
+  private loadPDF(file: File): void {
+    this.setLoading(true);
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+      try {
+        const typedArray = new Uint8Array(e.target!.result as ArrayBuffer);
+        const pdfDoc = await pdfjsLib.getDocument(typedArray).promise;
+        const id = 'item-' + (++this.itemCounter);
+        const item: CanvasItem = {
+          id,
+          type: 'pdf',
+          fileName: file.name,   // neu
+          pdfDoc,
+          currentPage: 1,
+          totalPages: pdfDoc.numPages,
+          canvasId: 'canvas-' + id
+        };
+        this.items.push(item);
+        this.setLoading(false);
+        this.cdr.detectChanges();
+        if (document.getElementById(item.canvasId)) {
+          await this.renderPDFPage(item);
+        }
+      } catch (err) {
+        console.error('PDF Fehler:', err);
         this.setLoading(false);
       }
-    }, 1000);
-  };
+    };
+    reader.readAsArrayBuffer(file);
+  }
 
-  /*
-  generateMap() { ... }
-  import(): void { ... }
-  exportAsPDF() { ... }
-  exportAsSingleImage() { ... }
-  export() { ... }
-  drag_maxi_block_Moved(...) { ... }
-  drag_maxi_block_Started(...) { ... }
-  drag_mini_block_Started(...) { ... }
-  drag_mini_block_Moved(...) { ... }
-  drag_mini_block_Ended(...) { ... }
-  getPosition(el) { ... }
-  */
+  async renderPDFPage(item: CanvasItem): Promise<void> {
+    const page = await item.pdfDoc.getPage(item.currentPage);
+    const viewport = page.getViewport({ scale: 1.5 });
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
+    if (!canvas) return;
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: false })!;
+    await page.render({ canvasContext: ctx, viewport }).promise;
+  }
+
+  async goToPage(item: CanvasItem, page: number): Promise<void> {
+    const p = Number(page);
+    if (p >= 1 && p <= item.totalPages) {
+      item.currentPage = p;
+      await this.renderPDFPage(item);
+    }
+  }
+
+  async prevPage(item: CanvasItem): Promise<void> {
+    if (item.currentPage > 1) {
+      item.currentPage--;
+      await this.renderPDFPage(item);
+    }
+  }
+
+  async nextPage(item: CanvasItem): Promise<void> {
+    if (item.currentPage < item.totalPages) {
+      item.currentPage++;
+      await this.renderPDFPage(item);
+    }
+  }
+
+  removeItem(item: CanvasItem): void {
+    this.items = this.items.filter(i => i.id !== item.id);
+  }
 }

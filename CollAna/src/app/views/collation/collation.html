@@ -2,8 +2,6 @@
   <div class="loading" [hidden]="!isLoading" id="loader">Loading&#8230;</div>
 
   <ul ngbNav #nav="ngbNav" class="nav-tabs justify-content-center" [hidden]="isLoading">
-
-    <!-- Import Dropdown -->
     <li ngbDropdown class="nav-item">
       <button type="button" class="nav-link" ngbDropdownToggle>Import</button>
       <div ngbDropdownMenu class="p-2">
@@ -14,80 +12,79 @@
         </div>
       </div>
     </li>
-
   </ul>
 </nav>
 
-<!-- verstecktes File-Input für Import -->
 <input id="import-file-input" type="file" class="d-none"
-       (change)="importJson($any($event.target).files)" />
+       accept=".png,.jpg,.jpeg,.pdf"
+       (change)="onFileSelected($any($event.target).files)" />
 
 <div class="main-content" style="font-size:20px">
 
-  <!-- Canvas Bereich -->
   <div id="capture" class="canvas_div flex-grow-1 d-flex flex-column gap-2" style="width: 93%;">
-    <!--
-    @for (a of faksimiles(); track a.ID) {
-      <div [id]="'card-div' + a.ID">
-        <div [id]="'card-block' + a.ID"
-             class="ol-boxnew resize"
-             cdkDrag
-             (cdkDragMoved)="drag_maxi_block_Moved($event, a)"
-             (cdkDragStarted)="drag_maxi_block_Started($event, a)"
-             [style.border-color]="a.Color"
-             (contextmenu)="onContextMenu($event, a)">
-          <div class="example-handle" cdkDragHandle>
-            <svg width="24px" fill="currentColor" viewBox="0 0 24 24">
-              <path d="M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2l-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z"></path>
-            </svg>
+
+    @for (item of items; track item.id) {
+    <div class="canvas-item-wrapper">
+
+      <!-- Toolbar -->
+      <div class="canvas-item-toolbar">
+        <span class="item-title">{{ item.fileName }}</span>
+
+          <div class="pdf-controls">
+            <button class="btn btn-sm btn-gold"
+                    (click)="prevPage(item)"
+                    [disabled]="item.currentPage <= 1 || item.type === 'image'">
+              <i class="fa fa-chevron-left"></i>
+            </button>
+            <input
+              type="number"
+              class="page-input"
+              [value]="item.currentPage"
+              [min]="1"
+              [max]="item.totalPages"
+              (change)="goToPage(item, $any($event.target).value)"
+            />
+            <span>/ {{ item.totalPages }}</span>
+            <button class="btn btn-sm btn-gold"
+                    (click)="nextPage(item)"
+                    [disabled]="item.currentPage >= item.totalPages || item.type === 'image'">
+              <i class="fa fa-chevron-right"></i>
+            </button>
           </div>
+
+          <button class="btn btn-sm btn-danger ms-auto" (click)="removeItem(item)">
+            <i class="fa fa-times"></i>
+          </button>
         </div>
-        <div [id]="'overlay' + a.ID"></div>
-        <div [id]="'overlay_zoom' + a.ID"></div>
-      </div>
+
+        <!-- Bild -->
+        @if (item.type === 'image') {
+    <img [src]="item.src" class="canvas-image" alt="imported image" />
     }
-    -->
+
+    <!-- PDF Canvas -->
+    @if (item.type === 'pdf') {
+    <canvas [id]="item.canvasId" class="pdf-canvas"></canvas>
+    }
+
+    </div>
+    }
+
   </div>
 
-  <!-- Mini Preview Sidebar -->
   <div class="faksimile-mini-boundary" style="width: 5%;">
-    <div class="d-flex flex-column gap-2">
-      <!--
-      @for (a of faksimiles(); track a.ID) {
-        <div [id]="'mini-card-canvas' + a.ID"
-             class="faksimile-box text"
-             cdkDrag
-             cdkDragBoundary=".faksimile-mini-boundary"
-             cdkDragLockAxis="y"
-             [style.border-color]="a.Color"
-             [style.color]="a.Color"
-             (cdkDragStarted)="drag_mini_block_Started($event, a)"
-             (cdkDragMoved)="drag_mini_block_Moved($event, a)"
-             (cdkDragEnded)="drag_mini_block_Ended($event, a)"
-             (contextmenu)="onContextMenu($event, a)">
-        </div>
-      }
-      -->
-    </div>
+    <div class="d-flex flex-column gap-2"></div>
   </div>
 
 </div>
 
-<!-- Context Menu -->
 @if (contextMenuVisible) {
-<div
-class="context-menu"
-[style.top.px]="contextMenuY"
-[style.left.px]="contextMenuX">
+<div class="context-menu" [style.top.px]="contextMenuY" [style.left.px]="contextMenuX">
 <ul class="list-unstyled mb-0">
-
-<!-- Import -->
 <li class="context-menu-header">Import</li>
 <li (click)="onContextAction('import-project', contextMenuFaksimile)">
 <i class="fa fa-folder-open me-2"></i> Image/PDF
 </li>
-
-<!-- Export -->
 <li class="context-menu-divider"></li>
 <li class="context-menu-header">Export</li>
 <li (click)="onContextAction('export-image-project', contextMenuFaksimile)">
@@ -99,7 +96,6 @@ class="context-menu"
 <li (click)="onContextAction('export-single-image', contextMenuFaksimile)">
 <i class="fa fa-image me-2"></i> As Single Image
 </li>
-
 </ul>
 </div>
 }
