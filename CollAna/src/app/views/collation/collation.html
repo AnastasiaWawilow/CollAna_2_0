@@ -19,46 +19,49 @@
        accept=".png,.jpg,.jpeg,.pdf"
        (change)="onFileSelected($any($event.target).files)" />
 
-<div class="main-content" style="font-size:20px">
+<div class="main-content">
 
-  <div id="capture" class="canvas_div flex-grow-1 d-flex flex-column gap-2" style="width: 93%;">
+  <div id="capture" class="canvas_div" style="width: 93%;">
 
     @for (item of items; track item.id) {
-    <div class="canvas-item-wrapper">
+    <div class="canvas-item-wrapper"
+         cdkDrag
+         [style.top.px]="item.posY"
+         [style.left.px]="item.posX">
 
-      <!-- Toolbar -->
-      <div class="canvas-item-toolbar">
+      <!-- Toolbar als Drag Handle -->
+      <div class="canvas-item-toolbar" cdkDragHandle>
         <span class="item-title">{{ item.fileName }}</span>
 
           <div class="pdf-controls">
             <button class="btn btn-sm btn-gold"
                     (click)="prevPage(item)"
                     [disabled]="item.currentPage <= 1 || item.type === 'image'">
-              <i class="fa fa-chevron-left"></i>
-            </button>
-            <input
-              type="number"
-              class="page-input"
-              [value]="item.currentPage"
-              [min]="1"
-              [max]="item.totalPages"
-              (change)="goToPage(item, $any($event.target).value)"
-            />
-            <span>/ {{ item.totalPages }}</span>
+    &#8249;
+    </button>
+    <input
+      type="number"
+      class="page-input"
+      [value]="item.currentPage"
+      [min]="1"
+      [max]="item.totalPages"
+      (change)="goToPage(item, $any($event.target).value)"
+    />
+    <span>/ {{ item.totalPages }}</span>
             <button class="btn btn-sm btn-gold"
                     (click)="nextPage(item)"
                     [disabled]="item.currentPage >= item.totalPages || item.type === 'image'">
-              <i class="fa fa-chevron-right"></i>
-            </button>
-          </div>
+    &#8250;
+    </button>
+  </div>
 
-          <button class="btn btn-sm btn-danger ms-auto" (click)="removeItem(item)">
-            <i class="fa fa-times"></i>
-          </button>
-        </div>
+  <button class="btn btn-sm btn-danger ms-auto" (click)="removeItem(item)">
+    &times;
+    </button>
+  </div>
 
-        <!-- Bild -->
-        @if (item.type === 'image') {
+  <!-- Bild -->
+  @if (item.type === 'image') {
     <img [src]="item.src" class="canvas-image" alt="imported image" />
     }
 

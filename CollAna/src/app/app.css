@@ -1,3 +1,11 @@
+/* ===== BASE ===== */
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+/* ===== NAVBAR ===== */
 .abc-main {
   position: sticky;
   top: 0;
@@ -9,7 +17,6 @@
   padding: .4rem .75rem;
 }
 
-/* Extra Abstand unter dem Burger-Menü bei kleinen Screens */
 @media (max-width: 767.98px) {
   .navbar-nav {
     align-items: flex-start !important;
@@ -19,33 +26,10 @@
     margin-top: 1rem !important;
   }
 }
-html, body {
-  height: 100%;
-  margin: 0;
-}
 
-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
-}
-
-.page-wrapper {
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh; /* hält Footer unten */
-}
-
-main {
-  flex: 1 0 auto;
-}
-
-footer {
-  flex-shrink: 0;
-  box-shadow: 0 -2px 6px rgba(0,0,0,0.2);
-}
+/* ===== LOGO ===== */
 .logo-svg {
-  width: 130px;   /* Logo-Größe */
+  width: 130px;
   height: 40px;
 }
 
@@ -54,26 +38,36 @@ footer {
   padding-bottom: 0;
 }
 
-/* GOLD BUTTON THEME */
-.btn-gold.active {
-  transform: translateY(-1px);
+/* ===== GOLD BUTTON THEME ===== */
+.btn-gold:not(.active) {
+  color: rgba(214, 194, 122, 0.85);
+  border-color: rgba(214, 194, 122, 0.55);
 }
 
 .btn-gold:not(.active):hover {
   background-color: rgba(214, 194, 122, 0.08);
 }
 
-.btn-gold:not(.active) {
-  color: rgba(214, 194, 122, 0.85);
-  border-color: rgba(214, 194, 122, 0.55);
-}
-
 .btn-gold.active {
-  background: linear-gradient(
-    to bottom,
-    #e6d8a8,
-    #d1be74
-  );
+  background: linear-gradient(to bottom, #e6d8a8, #d1be74);
   color: #1a1a1a;
   box-shadow: none;
+  transform: translateY(-1px);
+}
+
+main {
+  flex: 1 0 auto;
+  overflow: auto;
+}
+
+.page-wrapper {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+footer {
+  flex-shrink: 0;
+  position: relative;
+  z-index: 100;
 }

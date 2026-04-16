@@ -111,12 +111,6 @@ nav.navbar #loader {
   cursor: default !important;
 }
 
-.canvas-item-wrapper {
-  border: 1px solid rgba(214, 194, 122, 0.35);
-  border-radius: 4px;
-  overflow: hidden;
-  background: #1a1a1a;
-}
 
 .canvas-item-toolbar {
   display: flex;
@@ -192,4 +186,43 @@ nav.navbar #loader {
   color: rgba(214, 194, 122, 0.85);
   font-weight: 500;
   font-size: 0.9rem;
+}
+
+.canvas-item-wrapper {
+  position: absolute;
+  border: 1px solid rgba(214, 194, 122, 0.35);
+  border-radius: 4px;
+  overflow: hidden;
+  background: #1a1a1a;
+}
+
+.canvas-item-toolbar {
+  cursor: grab;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.6rem;
+  background: #2a2a2a;
+  border-bottom: 1px solid rgba(214, 194, 122, 0.2);
+}
+
+.canvas-item-toolbar:active {
+  cursor: grabbing;
+}
+
+#capture {
+  position: relative;
+  width: 100%;
+  min-height: 80vh;
+  overflow: auto;
+}
+
+/* Items absolut positionierbar für Drag */
+.canvas-item-wrapper {
+  position: absolute;
+  border: 1px solid rgba(214, 194, 122, 0.35);
+  border-radius: 4px;
+  overflow: hidden;
+  background: #1a1a1a;
+  z-index: 10;
 }

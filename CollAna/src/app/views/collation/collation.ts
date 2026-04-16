@@ -1,7 +1,7 @@
 import {ChangeDetectorRef, Component, HostListener} from '@angular/core';
 import { NgbDropdownModule, NgbNavModule } from '@ng-bootstrap/ng-bootstrap';
 import * as pdfjsLib from 'pdfjs-dist';
-
+import { CdkDrag, CdkDragHandle } from '@angular/cdk/drag-drop';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.mjs',
@@ -11,18 +11,21 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 export interface CanvasItem {
   id: string;
   type: 'image' | 'pdf';
-  fileName: string;      // neu
+  fileName: string;
   src?: string;
   pdfDoc?: any;
   currentPage: number;
   totalPages: number;
   canvasId: string;
+  posX: number;
+  posY: number;
+  height?: number;
 }
 
 @Component({
   selector: 'app-collation',
   standalone: true,
-  imports: [NgbDropdownModule, NgbNavModule],
+  imports: [NgbDropdownModule, NgbNavModule, CdkDrag, CdkDragHandle],
   templateUrl: './collation.html',
   styleUrl: './collation.css',
 })
@@ -36,7 +39,9 @@ export class Collation {
 
   items: CanvasItem[] = [];
   private itemCounter = 0;
+
   constructor(private cdr: ChangeDetectorRef) {}
+
   @HostListener('document:click')
   closeContextMenu(): void {
     this.contextMenuVisible = false;
@@ -55,8 +60,8 @@ export class Collation {
     switch (action) {
       case 'import-project': this.triggerImport(); break;
       case 'export-image-project': break;
-      case 'export-pdf':           break;
-      case 'export-single-image':  break;
+      case 'export-pdf': break;
+      case 'export-single-image': break;
     }
   }
 
@@ -66,6 +71,13 @@ export class Collation {
 
   private setLoading(state: boolean): void {
     this.isLoading = state;
+  }
+
+  private getNextYPosition(): number {
+    if (this.items.length === 0) return 0;
+    return this.items.reduce((maxY, item) => {
+      return Math.max(maxY, (item.posY || 0) + (item.height || 400));
+    }, 0) + 10;
   }
 
   onFileSelected(files: FileList): void {
@@ -81,22 +93,32 @@ export class Collation {
       alert('Nur PNG, JPG und PDF werden unterstützt.');
     }
 
-    // Input zurücksetzen damit dieselbe Datei nochmal gewählt werden kann
     (document.getElementById('import-file-input') as HTMLInputElement).value = '';
   }
 
   private loadImage(file: File): void {
     this.setLoading(true);
     const id = 'item-' + (++this.itemCounter);
-    this.items.push({
+    const posY = this.getNextYPosition();
+    const item: CanvasItem = {
       id,
       type: 'image',
       fileName: file.name,
-      src: URL.createObjectURL(file),  // sofort, kein FileReader nötig
+      src: URL.createObjectURL(file),
       currentPage: 1,
       totalPages: 1,
-      canvasId: 'canvas-' + id
-    });
+      canvasId: 'canvas-' + id,
+      posX: 0,
+      posY
+    };
+    this.items.push(item);
+
+    const img = new Image();
+    img.onload = () => {
+      item.height = img.naturalHeight * (800 / img.naturalWidth);
+      this.cdr.detectChanges();
+    };
+    img.src = item.src!;
     this.setLoading(false);
   }
 
@@ -108,20 +130,26 @@ export class Collation {
         const typedArray = new Uint8Array(e.target!.result as ArrayBuffer);
         const pdfDoc = await pdfjsLib.getDocument(typedArray).promise;
         const id = 'item-' + (++this.itemCounter);
+        const posY = this.getNextYPosition();
         const item: CanvasItem = {
           id,
           type: 'pdf',
-          fileName: file.name,   // neu
+          fileName: file.name,
           pdfDoc,
           currentPage: 1,
           totalPages: pdfDoc.numPages,
-          canvasId: 'canvas-' + id
+          canvasId: 'canvas-' + id,
+          posX: 0,
+          posY,
+          height: 600
         };
         this.items.push(item);
         this.setLoading(false);
         this.cdr.detectChanges();
         if (document.getElementById(item.canvasId)) {
           await this.renderPDFPage(item);
+          const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
+          if (canvas) item.height = canvas.height;
         }
       } catch (err) {
         console.error('PDF Fehler:', err);
