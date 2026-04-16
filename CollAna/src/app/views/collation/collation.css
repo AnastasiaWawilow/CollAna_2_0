@@ -1,0 +1,112 @@
+/* ===== TOOL NAVBAR ===== */
+/* Host-Element der Angular-Komponente auf volle Breite zwingen */
+:host {
+  display: block;
+  width: 100%;
+}
+
+nav.navbar {
+  background-color: #1a1a1a !important;
+  border-bottom: 1px solid rgba(214, 194, 122, 0.3);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  padding: 0.4rem 1rem;
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  box-sizing: border-box;
+  margin: 0;
+}
+/* Nav-Tabs als Gold-Buttons */
+nav.navbar .nav-tabs {
+  border-bottom: none;
+  gap: 0.25rem;
+}
+
+nav.navbar .nav-tabs .nav-item .nav-link {
+  color: rgba(214, 194, 122, 0.85);
+  border: 1px solid rgba(214, 194, 122, 0.55);
+  border-radius: 4px;
+  background: transparent;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.9rem;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+nav.navbar .nav-tabs .nav-item .nav-link:hover {
+  background-color: rgba(214, 194, 122, 0.08);
+  color: rgba(214, 194, 122, 1);
+}
+
+nav.navbar .nav-tabs .nav-item .nav-link.active,
+nav.navbar .nav-tabs .nav-item .nav-link:focus {
+  background: linear-gradient(to bottom, #e6d8a8, #d1be74);
+  color: #1a1a1a;
+  border-color: #d1be74;
+  box-shadow: none;
+  transform: translateY(-1px);
+}
+
+/* Dropdown-Menü im Gold-Stil */
+nav.navbar .dropdown-menu {
+  background-color: #1e1e1e;
+  border: 1px solid rgba(214, 194, 122, 0.35);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+
+nav.navbar .dropdown-item {
+  color: rgba(214, 194, 122, 0.85);
+  font-size: 0.875rem;
+}
+
+nav.navbar .dropdown-item:hover {
+  background-color: rgba(214, 194, 122, 0.1);
+  color: #e6d8a8;
+}
+
+/* Loader */
+nav.navbar #loader {
+  color: rgba(214, 194, 122, 0.7);
+  font-size: 0.85rem;
+}
+
+
+.context-menu {
+  position: fixed;
+  z-index: 9999;
+  background-color: #1e1e1e;
+  border: 1px solid rgba(214, 194, 122, 0.35);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  min-width: 180px;
+  padding: 0.25rem 0;
+}
+
+.context-menu ul li {
+  padding: 0.4rem 1rem;
+  color: rgba(214, 194, 122, 0.85);
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.context-menu ul li:hover:not(.context-menu-header):not(.context-menu-divider) {
+  background-color: rgba(214, 194, 122, 0.1);
+  color: #e6d8a8;
+}
+
+.context-menu-header {
+  padding: 0.3rem 1rem !important;
+  font-size: 0.75rem !important;
+  color: rgba(214, 194, 122, 0.45) !important;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: default !important;
+}
+
+.context-menu-divider {
+  border-top: 1px solid rgba(214, 194, 122, 0.2);
+  margin: 0.25rem 0;
+  padding: 0 !important;
+  cursor: default !important;
+}
