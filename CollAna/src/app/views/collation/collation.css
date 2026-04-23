@@ -69,6 +69,25 @@
   position: relative;
 }
 
+.btn-remove {
+  background: transparent;
+  border: 1px solid rgba(214, 194, 122, 0.4);
+  color: #d6c27a;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 7px;
+  margin-left: auto;
+  border-radius: 4px;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.btn-remove:hover {
+  background: rgba(214, 194, 122, 0.2);
+  border-color: #d6c27a;
+  color: #f0e0a0;
+}
+
 /* ===== CAPTURE AREA ===== */
 #capture {
   position: relative;
@@ -156,12 +175,21 @@
   -moz-appearance: textfield;
 }
 
+.canvas-item-content {
+  width: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  background: transparent;
+  /* Keine feste Höhe — passt sich dem Inhalt an */
+}
+
 .canvas-item-wrapper {
   position: absolute;
-  background: #222;
+  background: transparent; /* ← war #222, das war die schwarze Fläche */
   border: 1px solid rgba(214, 194, 122, 0.25);
   border-radius: 6px;
-  overflow: hidden;        /* ← nicht auto, sonst scrollt der wrapper selbst */
+  overflow: hidden;
   min-width: 200px;
   min-height: 100px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
@@ -170,13 +198,41 @@
   box-sizing: border-box;
 }
 
-/* Innerer Scroll-Container für den Inhalt */
-.canvas-item-content {
+.pdf-canvas {
+  display: block;
   width: 100%;
-  height: calc(100% - 36px); /* minus toolbar höhe */
-  overflow: auto;
+  height: auto; /* ← wichtig: canvas skaliert sich selbst */
+  pointer-events: none;
 }
 
+.canvas-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+
+.canvas-scroll-wrapper {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+  /* Flüssiges Scrolling */
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+  will-change: scroll-position;
+}
+
+.canvas_div {
+  position: relative;
+  background: transparent; /* ← kein dunkler Hintergrund */
+  border: 1px solid rgba(214, 194, 122, 0.2);
+  border-radius: 6px;
+  min-width: 320px;
+  min-height: 600px;
+  width: fit-content;      /* ← passt sich dem Inhalt an */
+  min-width: 100%;         /* ← aber mindestens volle Breite */
+  box-sizing: border-box;
+}
 .resize-handle {
   position: absolute;      /* relativ zum wrapper, NICHT zum scroll-inhalt */
   bottom: 0;

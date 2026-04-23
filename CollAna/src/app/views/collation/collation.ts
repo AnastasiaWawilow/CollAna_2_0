@@ -1,4 +1,4 @@
-import {ChangeDetectorRef, Component, HostListener} from '@angular/core';
+import {ChangeDetectorRef, Component, HostListener, NgZone, ElementRef, ViewChild, AfterViewInit} from '@angular/core';
 import { NgbDropdownModule, NgbNavModule } from '@ng-bootstrap/ng-bootstrap';
 import * as pdfjsLib from 'pdfjs-dist';
 import { CdkDrag, CdkDragEnd,  CdkDragHandle } from '@angular/cdk/drag-drop';
@@ -60,19 +60,66 @@ export class Collation {
   @HostListener('document:mousemove', ['$event'])
   onResizeMove(event: MouseEvent): void {
     if (!this.resizingItem) return;
-    const dx = event.clientX - this.resizeStartX;
-    const dy = event.clientY - this.resizeStartY;
-    this.resizingItem.width = Math.max(200, this.resizeStartW + dx);
-    this.resizingItem.height = Math.max(100, this.resizeStartH + dy);
-    this.cdr.detectChanges();
+    // Außerhalb der Zone für bessere Performance
+    this.ngZone.runOutsideAngular(() => {
+      const dx = event.clientX - this.resizeStartX;
+      const dy = event.clientY - this.resizeStartY;
+      const newW = Math.max(200, this.resizeStartW + dx);
+      const newH = Math.max(100, this.resizeStartH + dy);
+      this.ngZone.run(() => {
+        this.resizingItem!.width = newW;
+        this.resizingItem!.height = newH;
+        this.cdr.detectChanges();
+      });
+    });
   }
 
   @HostListener('document:mouseup')
   onResizeEnd(): void {
+    if (this.resizingItem) {
+      if (this.resizingItem.type === 'pdf') {
+        this.rerenderPDFToFit(this.resizingItem);
+      } else if (this.resizingItem.type === 'image') {
+        this.recalcImageHeight(this.resizingItem);
+      }
+    }
     this.resizingItem = null;
   }
 
-  constructor(private cdr: ChangeDetectorRef) {}
+  private recalcImageHeight(item: CanvasItem): void {
+    const img = new Image();
+    img.onload = () => {
+      const targetWidth = item.width ?? Math.floor(window.innerWidth * 0.90);
+      const h = Math.floor(img.naturalHeight * (targetWidth / img.naturalWidth));
+      item.height = h + 36; // +36 toolbar
+      this.cdr.detectChanges();
+    };
+    img.src = item.src!;
+  }
+
+  private async rerenderPDFToFit(item: CanvasItem): Promise<void> {
+    const page = await item.pdfDoc.getPage(item.currentPage);
+    const baseViewport = page.getViewport({ scale: 1 });
+
+    // Skaliere auf die neue Wrapper-Breite
+    const targetWidth = item.width ?? Math.floor(window.innerWidth * 0.90);
+    const scale = targetWidth / baseViewport.width;
+    const viewport = page.getViewport({ scale });
+
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
+    if (!canvas) return;
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+
+    const ctx = canvas.getContext('2d', { willReadFrequently: false })!;
+    await page.render({ canvasContext: ctx, viewport }).promise;
+
+    // Höhe exakt an neuen Canvas anpassen — kein schwarzer Leerraum
+    item.height = viewport.height + 36;
+    this.cdr.detectChanges();
+  }
+
+  constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone) {}
 
   @HostListener('document:click')
   closeContextMenu(): void {
@@ -204,13 +251,23 @@ export class Collation {
 
   async renderPDFPage(item: CanvasItem): Promise<void> {
     const page = await item.pdfDoc.getPage(item.currentPage);
-    const viewport = page.getViewport({ scale: 1.5 });
+    const targetWidth = Math.floor(window.innerWidth * 0.90);
+    const baseViewport = page.getViewport({ scale: 1 });
+    const scale = targetWidth / baseViewport.width;
+    const viewport = page.getViewport({ scale });
+
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) return;
     canvas.width = viewport.width;
     canvas.height = viewport.height;
+
     const ctx = canvas.getContext('2d', { willReadFrequently: false })!;
     await page.render({ canvasContext: ctx, viewport }).promise;
+
+    // Wrapper exakt an PDF-Größe anpassen — kein schwarzer Leerraum
+    item.width = viewport.width;
+    item.height = viewport.height + 36; // nur toolbar-höhe dazu
+    this.cdr.detectChanges();
   }
 
   async goToPage(item: CanvasItem, page: number): Promise<void> {

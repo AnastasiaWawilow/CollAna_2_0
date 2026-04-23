@@ -45,7 +45,10 @@
            accept=".png,.jpg,.jpeg,.pdf"
            (change)="onFileSelected($any($event.target).files)" />
 
-    <div id="capture" class="canvas_div">
+    <div
+      id="capture"
+      class="canvas_div"
+      #captureEl>
 
       @for (item of items; track item.id) {
       <div
