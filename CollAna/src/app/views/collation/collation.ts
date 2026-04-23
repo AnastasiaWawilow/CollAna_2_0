@@ -1,7 +1,7 @@
 import {ChangeDetectorRef, Component, HostListener} from '@angular/core';
 import { NgbDropdownModule, NgbNavModule } from '@ng-bootstrap/ng-bootstrap';
 import * as pdfjsLib from 'pdfjs-dist';
-import { CdkDrag, CdkDragHandle } from '@angular/cdk/drag-drop';
+import { CdkDrag, CdkDragEnd,  CdkDragHandle } from '@angular/cdk/drag-drop';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.mjs',
@@ -20,6 +20,7 @@ export interface CanvasItem {
   posX: number;
   posY: number;
   height?: number;
+  width?: number;
 }
 
 @Component({
@@ -40,6 +41,37 @@ export class Collation {
   items: CanvasItem[] = [];
   private itemCounter = 0;
 
+  private resizingItem: CanvasItem | null = null;
+  private resizeStartX = 0;
+  private resizeStartY = 0;
+  private resizeStartW = 0;
+  private resizeStartH = 0;
+
+  onResizeStart(event: MouseEvent, item: CanvasItem): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.resizingItem = item;
+    this.resizeStartX = event.clientX;
+    this.resizeStartY = event.clientY;
+    this.resizeStartW = item.width || 600;
+    this.resizeStartH = item.height || 400;
+  }
+
+  @HostListener('document:mousemove', ['$event'])
+  onResizeMove(event: MouseEvent): void {
+    if (!this.resizingItem) return;
+    const dx = event.clientX - this.resizeStartX;
+    const dy = event.clientY - this.resizeStartY;
+    this.resizingItem.width = Math.max(200, this.resizeStartW + dx);
+    this.resizingItem.height = Math.max(100, this.resizeStartH + dy);
+    this.cdr.detectChanges();
+  }
+
+  @HostListener('document:mouseup')
+  onResizeEnd(): void {
+    this.resizingItem = null;
+  }
+
   constructor(private cdr: ChangeDetectorRef) {}
 
   @HostListener('document:click')
@@ -53,6 +85,13 @@ export class Collation {
     this.contextMenuY = event.clientY;
     this.contextMenuFaksimile = faksimile;
     this.contextMenuVisible = true;
+  }
+
+  onDragEnded(event: CdkDragEnd, item: CanvasItem): void {
+    const pos = event.source.getFreeDragPosition();
+    item.posX = pos.x;
+    item.posY = pos.y;
+    event.source.reset();
   }
 
   onContextAction(action: string, faksimile: any | null): void {
@@ -146,11 +185,15 @@ export class Collation {
         this.items.push(item);
         this.setLoading(false);
         this.cdr.detectChanges();
-        if (document.getElementById(item.canvasId)) {
-          await this.renderPDFPage(item);
-          const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
-          if (canvas) item.height = canvas.height;
-        }
+
+        setTimeout(async () => {
+          const canvas = document.getElementById(item.canvasId);
+          if (canvas) {
+            await this.renderPDFPage(item);
+            item.height = (canvas as HTMLCanvasElement).height;
+            this.cdr.detectChanges();
+          }
+        }, 50);
       } catch (err) {
         console.error('PDF Fehler:', err);
         this.setLoading(false);

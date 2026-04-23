@@ -1,76 +1,237 @@
-/* ===== TOOL NAVBAR ===== */
-/* Host-Element der Angular-Komponente auf volle Breite zwingen */
+/* ===== HOST ===== */
 :host {
   display: block;
   width: 100%;
+  height: 100%;
 }
 
-nav.navbar {
-  background-color: #1a1a1a !important;
-  border-bottom: 1px solid rgba(214, 194, 122, 0.3);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-  padding: 0.4rem 1rem;
-  width: 100%;
+/* ===== LAYOUT ===== */
+.collation-layout {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: row;
+  height: 100%;
+  width: 100%;
+}
+
+/* ===== SIDEBAR ===== */
+.sidebar {
+  width: 44px;
+  min-width: 44px;
+  background: #1a1a1a;
+  border-right: 1px solid rgba(214, 194, 122, 0.3);
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  box-sizing: border-box;
-  margin: 0;
-}
-/* Nav-Tabs als Gold-Buttons */
-nav.navbar .nav-tabs {
-  border-bottom: none;
+  padding: 0.5rem 0;
   gap: 0.25rem;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  z-index: 100;
 }
 
-nav.navbar .nav-tabs .nav-item .nav-link {
-  color: rgba(214, 194, 122, 0.85);
-  border: 1px solid rgba(214, 194, 122, 0.55);
-  border-radius: 4px;
+.sidebar-btn {
+  width: 36px;
+  height: 36px;
   background: transparent;
-  padding: 0.4rem 0.75rem;
-  font-size: 0.9rem;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: rgba(214, 194, 122, 0.75);
+  font-size: 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 
-nav.navbar .nav-tabs .nav-item .nav-link:hover {
-  background-color: rgba(214, 194, 122, 0.08);
+.sidebar-btn:hover {
+  background: rgba(214, 194, 122, 0.1);
+  border-color: rgba(214, 194, 122, 0.5);
   color: rgba(214, 194, 122, 1);
 }
 
-nav.navbar .nav-tabs .nav-item .nav-link.active,
-nav.navbar .nav-tabs .nav-item .nav-link:focus {
-  background: linear-gradient(to bottom, #e6d8a8, #d1be74);
-  color: #1a1a1a;
-  border-color: #d1be74;
-  box-shadow: none;
-  transform: translateY(-1px);
+.sidebar-divider {
+  width: 28px;
+  border-top: 1px solid rgba(214, 194, 122, 0.2);
+  margin: 0.25rem 0;
 }
 
-/* Dropdown-Menü im Gold-Stil */
-nav.navbar .dropdown-menu {
+.loading-spinner {
+  color: rgba(214, 194, 122, 0.7);
+  font-size: 1rem;
+}
+
+/* ===== MAIN CONTENT ===== */
+.main-content {
+  flex: 1;
+  overflow: auto;
+  position: relative;
+}
+
+/* ===== CAPTURE AREA ===== */
+#capture {
+  position: relative;
+  width: 95%;
+  min-height: 100vh;
+}
+
+/* ===== CANVAS ITEM ===== */
+.canvas-item-toolbar {
+  cursor: grab;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.6rem;
+  background: #2a2a2a;
+  border-bottom: 1px solid rgba(214, 194, 122, 0.2);
+  user-select: none;
+}
+
+.canvas-item-toolbar:active {
+  cursor: grabbing;
+}
+
+.item-title {
+  color: rgba(214, 194, 122, 0.85);
+  font-weight: 500;
+  font-size: 0.9rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 300px;
+}
+
+/* ===== PDF CONTROLS ===== */
+.pdf-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: rgba(214, 194, 122, 0.85);
+  font-size: 0.85rem;
+}
+
+.pdf-controls button {
+  background: transparent;
+  border: 1px solid rgba(214, 194, 122, 0.6);
+  color: rgba(214, 194, 122, 0.85);
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.pdf-controls button:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.pdf-controls button:hover:not(:disabled) {
+  background: rgba(214, 194, 122, 0.2);
+}
+
+/* ===== PAGE INPUT ===== */
+.page-input {
+  width: 50px;
+  text-align: center;
+  background: transparent;
+  border: 1px solid rgba(214, 194, 122, 0.6);
+  color: rgba(214, 194, 122, 0.85);
+  border-radius: 4px;
+  padding: 0.1rem 0.3rem;
+  font-size: 0.85rem;
+}
+
+.page-input:focus {
+  outline: none;
+  border-color: rgba(214, 194, 122, 1);
+}
+
+.page-input::-webkit-inner-spin-button,
+.page-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.page-input[type=number] {
+  -moz-appearance: textfield;
+}
+
+.canvas-item-wrapper {
+  position: absolute;
+  background: #222;
+  border: 1px solid rgba(214, 194, 122, 0.25);
+  border-radius: 6px;
+  overflow: hidden;        /* ← nicht auto, sonst scrollt der wrapper selbst */
+  min-width: 200px;
+  min-height: 100px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  will-change: transform;
+  touch-action: none;
+  box-sizing: border-box;
+}
+
+/* Innerer Scroll-Container für den Inhalt */
+.canvas-item-content {
+  width: 100%;
+  height: calc(100% - 36px); /* minus toolbar höhe */
+  overflow: auto;
+}
+
+.resize-handle {
+  position: absolute;      /* relativ zum wrapper, NICHT zum scroll-inhalt */
+  bottom: 0;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  cursor: se-resize;
+  background: linear-gradient(
+    135deg,
+    transparent 50%,
+    rgba(214, 194, 122, 0.6) 50%
+  );
+  border-radius: 0 0 6px 0;
+  z-index: 100;             /* ← hoch genug damit es immer sichtbar bleibt */
+  pointer-events: all;
+}
+
+.resize-handle:hover {
+  background: linear-gradient(
+    135deg,
+    transparent 50%,
+    rgba(214, 194, 122, 1) 50%
+  );
+}
+
+.canvas-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+
+.pdf-canvas {
+  display: block;
+  width: 100%;
+  pointer-events: none;
+}
+/* ===== DROPDOWN ===== */
+.dropdown-menu {
   background-color: #1e1e1e;
   border: 1px solid rgba(214, 194, 122, 0.35);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
 }
 
-nav.navbar .dropdown-item {
+.dropdown-item {
   color: rgba(214, 194, 122, 0.85);
   font-size: 0.875rem;
 }
 
-nav.navbar .dropdown-item:hover {
+.dropdown-item:hover {
   background-color: rgba(214, 194, 122, 0.1);
   color: #e6d8a8;
 }
 
-/* Loader */
-nav.navbar #loader {
-  color: rgba(214, 194, 122, 0.7);
-  font-size: 0.85rem;
-}
-
-
+/* ===== CONTEXT MENU ===== */
 .context-menu {
   position: fixed;
   z-index: 9999;
@@ -109,120 +270,4 @@ nav.navbar #loader {
   margin: 0.25rem 0;
   padding: 0 !important;
   cursor: default !important;
-}
-
-
-.canvas-item-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.3rem 0.6rem;
-  background: #2a2a2a;
-  border-bottom: 1px solid rgba(214, 194, 122, 0.2);
-}
-
-.pdf-controls button {
-  background: transparent;
-  border: 1px solid rgba(214, 194, 122, 0.6);
-  color: rgba(214, 194, 122, 0.85);
-  padding: 0.2rem 0.5rem;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.pdf-controls button:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
-}
-
-.pdf-controls button:hover:not(:disabled) {
-  background: rgba(214, 194, 122, 0.2);
-}
-
-.pdf-controls {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: rgba(214, 194, 122, 0.85);
-  font-size: 0.85rem;
-}
-
-.page-input {
-  width: 50px;
-  text-align: center;
-  background: transparent;
-  border: 1px solid rgba(214, 194, 122, 0.6);
-  color: rgba(214, 194, 122, 0.85);
-  border-radius: 4px;
-  padding: 0.1rem 0.3rem;
-  font-size: 0.85rem;
-}
-
-.page-input:focus {
-  outline: none;
-  border-color: rgba(214, 194, 122, 1);
-}
-
-.page-input::-webkit-inner-spin-button,
-.page-input::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-
-.page-input[type=number] {
-  -moz-appearance: textfield;
-}
-.canvas-image {
-  max-width: 100%;
-  display: block;
-}
-
-.pdf-canvas {
-  max-width: 100%;
-  display: block;
-}
-
-.item-title {
-  color: rgba(214, 194, 122, 0.85);
-  font-weight: 500;
-  font-size: 0.9rem;
-}
-
-.canvas-item-wrapper {
-  position: absolute;
-  border: 1px solid rgba(214, 194, 122, 0.35);
-  border-radius: 4px;
-  overflow: hidden;
-  background: #1a1a1a;
-}
-
-.canvas-item-toolbar {
-  cursor: grab;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.3rem 0.6rem;
-  background: #2a2a2a;
-  border-bottom: 1px solid rgba(214, 194, 122, 0.2);
-}
-
-.canvas-item-toolbar:active {
-  cursor: grabbing;
-}
-
-#capture {
-  position: relative;
-  width: 100%;
-  min-height: 80vh;
-  overflow: auto;
-}
-
-/* Items absolut positionierbar für Drag */
-.canvas-item-wrapper {
-  position: absolute;
-  border: 1px solid rgba(214, 194, 122, 0.35);
-  border-radius: 4px;
-  overflow: hidden;
-  background: #1a1a1a;
-  z-index: 10;
 }
