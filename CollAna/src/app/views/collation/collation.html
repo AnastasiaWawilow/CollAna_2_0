@@ -1,6 +1,4 @@
 <div class="collation-layout">
-
-  <!-- SIDEBAR -->
   <div class="sidebar">
     <div class="sidebar-item" ngbDropdown placement="right">
       <button class="sidebar-btn" ngbDropdownToggle title="Import">
@@ -8,7 +6,7 @@
       </button>
       <div ngbDropdownMenu class="p-2">
         <button class="dropdown-item" (click)="triggerImport()">
-          <i class="fa fa-file-image me-2"></i> Image/PDF
+          <i class="fa fa-file-image me-2"></i> Image / PDF
         </button>
       </div>
     </div>
@@ -18,20 +16,19 @@
         <i class="fa fa-file-export"></i>
       </button>
       <div ngbDropdownMenu class="p-2">
-        <button class="dropdown-item" (click)="onContextAction('export-image-project', null)">
+        <button class="dropdown-item" (click)="exportAsImageProject()">
           <i class="fa fa-upload me-2"></i> As Image/Project
         </button>
-        <button class="dropdown-item" (click)="onContextAction('export-pdf', null)">
+        <button class="dropdown-item" (click)="exportAsPDF()">
           <i class="fa fa-file-pdf me-2"></i> As PDF
         </button>
-        <button class="dropdown-item" (click)="onContextAction('export-single-image', null)">
+        <button class="dropdown-item" (click)="exportAsSingleImage()">
           <i class="fa fa-image me-2"></i> As Single Image
         </button>
       </div>
     </div>
 
     <div class="sidebar-divider"></div>
-
     <div class="sidebar-item">
       <div class="loading-spinner" [hidden]="!isLoading">
         <i class="fa fa-spinner fa-spin"></i>
@@ -39,81 +36,56 @@
     </div>
   </div>
 
-  <!-- MAIN CANVAS -->
   <div class="main-content">
     <input id="import-file-input" type="file" class="d-none"
            accept=".png,.jpg,.jpeg,.pdf"
            (change)="onFileSelected($any($event.target).files)" />
 
-    <div
-      id="capture"
-      class="canvas_div"
-      #captureEl>
+    <div class="canvas-scroll-wrapper">
+      <div id="capture" class="canvas_div" #captureEl>
 
-      @for (item of items; track item.id) {
-      <div
-  class="canvas-item-wrapper"
-  cdkDrag
-  [cdkDragFreeDragPosition]="{ x: item.posX, y: item.posY }"
-  (cdkDragEnded)="onDragEnded($event, item)"
-  [style.width.px]="item.width || 600"
-  [style.height.px]="item.height || 400">
+        @for (item of items; track item.id) {
+        <div
+          class="canvas-item-wrapper"
+          [id]="'wrapper-' + item.id"
+          [style.left.px]="item.posX"
+          [style.top.px]="item.posY"
+          [style.width.px]="item.width || 600"
+          [style.height.px]="item.height || 400">
 
-  <div class="canvas-item-toolbar" cdkDragHandle>
-    <span class="item-title">{{ item.fileName }}</span>
+          <div class="canvas-item-toolbar"
+               (mousedown)="onDragStart($event, item)">
+            <span class="item-title">{{ item.fileName }}</span>
 
-    @if (item.type === 'pdf') {
-      <div class="pdf-controls">
-        <button (click)="prevPage(item)" [disabled]="item.currentPage <= 1">&#8249;</button>
-        <input type="number" class="page-input"
-               [value]="item.currentPage" [min]="1" [max]="item.totalPages"
-               (change)="goToPage(item, $any($event.target).value)" />
-        <span>/ {{ item.totalPages }}</span>
-        <button (click)="nextPage(item)" [disabled]="item.currentPage >= item.totalPages">&#8250;</button>
+              @if (item.type === 'pdf') {
+        <div class="pdf-controls">
+          <button (click)="prevPage(item)" [disabled]="item.currentPage <= 1">&#8249;</button>
+          <input type="number" class="page-input"
+                 [value]="item.currentPage" [min]="1" [max]="item.totalPages"
+                 (change)="goToPage(item, $any($event.target).value)" />
+          <span>/ {{ item.totalPages }}</span>
+          <button (click)="nextPage(item)" [disabled]="item.currentPage >= item.totalPages">&#8250;</button>
+        </div>
+        }
+
+        <button class="btn-remove ms-auto" (click)="removeItem(item)">&times;</button>
+            </div>
+
+            <div class="canvas-item-content">
+              @if (item.type === 'image') {
+        <img [src]="item.src" class="canvas-image" alt="imported image" />
+        }
+        @if (item.type === 'pdf') {
+        <canvas [id]="item.canvasId" class="pdf-canvas"></canvas>
+        }
+        </div>
+
+        <div class="resize-handle" (mousedown)="onResizeStart($event, item)"></div>
       </div>
-      }
+        }
 
-      <button class="btn-remove ms-auto" (click)="removeItem(item)">&times;</button>
-  </div>
-
-  <!-- Scrollbarer Inhaltsbereich -->
-  <div class="canvas-item-content">
-    @if (item.type === 'image') {
-      <img [src]="item.src" class="canvas-image" alt="imported image" />
-      }
-      @if (item.type === 'pdf') {
-      <canvas [id]="item.canvasId" class="pdf-canvas"></canvas>
-      }
       </div>
-
-      <!-- Resize Handle bleibt außerhalb des scroll-containers -->
-      <div class="resize-handle" (mousedown)="onResizeStart($event, item)"></div>
-    </div>
-      }
-
     </div>
   </div>
 
 </div>
-
-@if (contextMenuVisible) {
-<div class="context-menu" [style.top.px]="contextMenuY" [style.left.px]="contextMenuX">
-<ul class="list-unstyled mb-0">
-<li class="context-menu-header">Import</li>
-<li (click)="onContextAction('import-project', contextMenuFaksimile)">
-<i class="fa fa-folder-open me-2"></i> Image/PDF
-</li>
-<li class="context-menu-divider"></li>
-<li class="context-menu-header">Export</li>
-<li (click)="onContextAction('export-image-project', contextMenuFaksimile)">
-<i class="fa fa-upload me-2"></i> As Image/Project
-</li>
-<li (click)="onContextAction('export-pdf', contextMenuFaksimile)">
-<i class="fa fa-file-pdf me-2"></i> As PDF
-</li>
-<li (click)="onContextAction('export-single-image', contextMenuFaksimile)">
-<i class="fa fa-image me-2"></i> As Single Image
-</li>
-</ul>
-</div>
-}

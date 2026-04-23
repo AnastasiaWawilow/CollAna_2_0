@@ -225,8 +225,7 @@
 .canvas_div {
   position: relative;
   background: transparent; /* ← kein dunkler Hintergrund */
-  border: 1px solid rgba(214, 194, 122, 0.2);
-  border-radius: 6px;
+  border: none;
   min-width: 320px;
   min-height: 600px;
   width: fit-content;      /* ← passt sich dem Inhalt an */
@@ -270,6 +269,16 @@
   width: 100%;
   pointer-events: none;
 }
+
+.layer-card {
+  cursor: grab;
+}
+
+.layer-card:active {
+  cursor: grabbing;
+  border-color: rgba(214, 194, 122, 0.9);
+}
+
 /* ===== DROPDOWN ===== */
 .dropdown-menu {
   background-color: #1e1e1e;
