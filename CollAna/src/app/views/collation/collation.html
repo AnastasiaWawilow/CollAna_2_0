@@ -1,5 +1,9 @@
 <div class="collation-layout">
+
+  <!-- ===== SIDEBAR ===== -->
   <div class="sidebar">
+
+    <!-- Import-Dropdown -->
     <div class="sidebar-item" ngbDropdown placement="right">
       <button class="sidebar-btn" ngbDropdownToggle title="Import">
         <i class="fa fa-file-import"></i>
@@ -11,6 +15,7 @@
       </div>
     </div>
 
+    <!-- Export-Dropdown -->
     <div class="sidebar-item" ngbDropdown placement="right">
       <button class="sidebar-btn" ngbDropdownToggle title="Export">
         <i class="fa fa-file-export"></i>
@@ -29,63 +34,129 @@
     </div>
 
     <div class="sidebar-divider"></div>
+
+    <!-- Lade-Indikator -->
     <div class="sidebar-item">
       <div class="loading-spinner" [hidden]="!isLoading">
         <i class="fa fa-spinner fa-spin"></i>
       </div>
     </div>
+
   </div>
+  <!-- /SIDEBAR -->
 
+  <!-- ===== HAUPTINHALT ===== -->
   <div class="main-content">
-    <input id="import-file-input" type="file" class="d-none"
-           accept=".png,.jpg,.jpeg,.pdf"
-           (change)="onFileSelected($any($event.target).files)" />
 
+    <!-- Versteckter File-Input — wird per triggerImport() programmatisch geöffnet -->
+    <input
+      id="import-file-input"
+      type="file"
+      class="d-none"
+      accept=".png,.jpg,.jpeg,.pdf"
+      (change)="onFileSelected($any($event.target).files)"
+    />
+
+    <!-- Scrollbarer Container um die Zeichenfläche -->
     <div class="canvas-scroll-wrapper">
+
+      <!-- Zeichenfläche: Anker für absolut positionierte Canvas-Items -->
       <div id="capture" class="canvas_div" #captureEl>
 
+        <!-- Jedes Item wird als absolut positionierter Wrapper dargestellt -->
         @for (item of items; track item.id) {
         <div
           class="canvas-item-wrapper"
           [id]="'wrapper-' + item.id"
           [style.left.px]="item.posX"
           [style.top.px]="item.posY"
-          [style.width.px]="item.width || 600"
-          [style.height.px]="item.height || 400">
+          [style.width.px]="item.width ?? 600"
+          [style.height.px]="item.height ?? 400"
+        >
 
-          <div class="canvas-item-toolbar"
-               (mousedown)="onDragStart($event, item)">
-            <span class="item-title">{{ item.fileName }}</span>
+          <!-- Toolbar: Titel + optionale PDF-Navigation + Schließen-Button -->
+          <!-- mousedown hier startet den Drag des gesamten Items -->
+          <div class="canvas-item-toolbar" (mousedown)="onDragStart($event, item)">
 
+            <span class="item-title" [title]="item.fileName">{{ item.fileName }}</span>
+
+              <!-- PDF-Seitennavigation (nur bei PDF-Items) -->
               @if (item.type === 'pdf') {
         <div class="pdf-controls">
-          <button (click)="prevPage(item)" [disabled]="item.currentPage <= 1">&#8249;</button>
-          <input type="number" class="page-input"
-                 [value]="item.currentPage" [min]="1" [max]="item.totalPages"
-                 (change)="goToPage(item, $any($event.target).value)" />
+          <button
+            (click)="prevPage(item)"
+            [disabled]="item.currentPage <= 1"
+            title="Vorherige Seite"
+          >&#8249;</button>
+
+          <input
+            type="number"
+            class="page-input"
+            [value]="item.currentPage"
+            [min]="1"
+            [max]="item.totalPages"
+            (change)="goToPage(item, $any($event.target).value)"
+            title="Zur Seite springen"
+          />
+
           <span>/ {{ item.totalPages }}</span>
-          <button (click)="nextPage(item)" [disabled]="item.currentPage >= item.totalPages">&#8250;</button>
+
+          <button
+            (click)="nextPage(item)"
+            [disabled]="item.currentPage >= item.totalPages"
+            title="Nächste Seite"
+          >&#8250;</button>
         </div>
         }
 
-        <button class="btn-remove ms-auto" (click)="removeItem(item)">&times;</button>
-            </div>
+        <!-- Item entfernen -->
+        <button
+          class="btn-remove ms-auto"
+          (click)="removeItem(item)"
+          title="Element entfernen"
+        >&times;</button>
 
+            </div>
+            <!-- /Toolbar -->
+
+            <!-- Inhalt: Bild oder PDF-Canvas -->
             <div class="canvas-item-content">
+
               @if (item.type === 'image') {
-        <img [src]="item.src" class="canvas-image" alt="imported image" />
+        <img
+          [src]="item.src"
+          class="canvas-image"
+          [alt]="item.fileName"
+          draggable="false"
+        />
         }
+
         @if (item.type === 'pdf') {
+        <!-- Canvas wird programmatisch mit pdfjs beschrieben -->
         <canvas [id]="item.canvasId" class="pdf-canvas"></canvas>
         }
-        </div>
 
-        <div class="resize-handle" (mousedown)="onResizeStart($event, item)"></div>
+        </div>
+        <!-- /Inhalt -->
+
+        <!-- Resize-Handle unten rechts -->
+        <div
+          class="resize-handle"
+          (mousedown)="onResizeStart($event, item)"
+          title="Größe ändern"
+        ></div>
+
       </div>
+      <!-- /canvas-item-wrapper -->
         }
 
       </div>
+      <!-- /capture -->
+
     </div>
+    <!-- /canvas-scroll-wrapper -->
+
   </div>
+  <!-- /HAUPTINHALT -->
 
 </div>

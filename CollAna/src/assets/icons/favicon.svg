@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" class="logo-svg fw-semibold">
+  <defs>
+    <linearGradient id="goldGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#BF953F" />
+      <stop offset="25%" stop-color="#FCF6BA" />
+      <stop offset="50%" stop-color="#D4AF37" />
+      <stop offset="75%" stop-color="#FBF5B7" />
+      <stop offset="100%" stop-color="#AA771C" />
+    </linearGradient>
+
+    <style>
+      .logo-text {
+        font-family: 'Didot', 'Bodoni MT', 'Times New Roman', serif;
+        font-size: 32px;
+        font-weight: 700;
+        fill: url(#goldGradient);
+        letter-spacing: 0px;
+      }
+      .logo-text-shadow {
+        font-family: 'Didot', 'Bodoni MT', 'Times New Roman', serif;
+        font-size: 32px;
+        font-weight: 700;
+        fill: #000000;
+        letter-spacing: 0px;
+      }
+    </style>
+  </defs>
+
+  <!-- Schwarzer Hintergrund -->
+  <rect width="32" height="32" fill="#000000" rx="4"/>
+
+  <!-- Schwarzer Schatten für mehr Tiefe -->
+  <text class="logo-text-shadow" x="50%" y="51%" text-anchor="middle" dominant-baseline="central" opacity="0.4">C</text>
+
+  <!-- Goldenes C -->
+  <text class="logo-text" x="50%" y="50%" text-anchor="middle" dominant-baseline="central">C</text>
+</svg>

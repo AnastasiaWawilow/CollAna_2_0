@@ -4,7 +4,6 @@
   width: 100%;
   height: 100%;
 }
-
 /* ===== LAYOUT ===== */
 .collation-layout {
   display: flex;
@@ -12,7 +11,6 @@
   height: 100%;
   width: 100%;
 }
-
 /* ===== SIDEBAR ===== */
 .sidebar {
   width: 44px;
@@ -29,7 +27,6 @@
   height: 100vh;
   z-index: 100;
 }
-
 .sidebar-btn {
   width: 36px;
   height: 36px;
@@ -44,31 +41,27 @@
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
-
 .sidebar-btn:hover {
   background: rgba(214, 194, 122, 0.1);
   border-color: rgba(214, 194, 122, 0.5);
   color: rgba(214, 194, 122, 1);
 }
-
 .sidebar-divider {
   width: 28px;
   border-top: 1px solid rgba(214, 194, 122, 0.2);
   margin: 0.25rem 0;
 }
-
 .loading-spinner {
   color: rgba(214, 194, 122, 0.7);
   font-size: 1rem;
 }
-
 /* ===== MAIN CONTENT ===== */
 .main-content {
   flex: 1;
   overflow: auto;
   position: relative;
 }
-
+/* Entfernen-Button für Canvas-Elemente */
 .btn-remove {
   background: transparent;
   border: 1px solid rgba(214, 194, 122, 0.4);
@@ -81,21 +74,19 @@
   border-radius: 4px;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
-
 .btn-remove:hover {
   background: rgba(214, 194, 122, 0.2);
   border-color: #d6c27a;
   color: #f0e0a0;
 }
-
-/* ===== CAPTURE AREA ===== */
+/* ===== CANVAS-WURZEL ===== */
+/* Relativ positioniert, damit absolute Kind-Elemente (canvas-item-wrapper) korrekt platziert werden */
 #capture {
   position: relative;
   width: 95%;
   min-height: 100vh;
 }
-
-/* ===== CANVAS ITEM ===== */
+/* ===== TOOLBAR (Drag-Handle) ===== */
 .canvas-item-toolbar {
   cursor: grab;
   display: flex;
@@ -104,13 +95,11 @@
   padding: 0.3rem 0.6rem;
   background: #2a2a2a;
   border-bottom: 1px solid rgba(214, 194, 122, 0.2);
-  user-select: none;
+  user-select: none; /* verhindert versehentliche Textauswahl beim Ziehen */
 }
-
 .canvas-item-toolbar:active {
   cursor: grabbing;
 }
-
 .item-title {
   color: rgba(214, 194, 122, 0.85);
   font-weight: 500;
@@ -120,8 +109,7 @@
   text-overflow: ellipsis;
   max-width: 300px;
 }
-
-/* ===== PDF CONTROLS ===== */
+/* ===== PDF-STEUERELEMENTE ===== */
 .pdf-controls {
   display: flex;
   align-items: center;
@@ -129,7 +117,6 @@
   color: rgba(214, 194, 122, 0.85);
   font-size: 0.85rem;
 }
-
 .pdf-controls button {
   background: transparent;
   border: 1px solid rgba(214, 194, 122, 0.6);
@@ -137,18 +124,16 @@
   padding: 0.2rem 0.5rem;
   border-radius: 4px;
   cursor: pointer;
+  transition: background 0.15s;
 }
-
 .pdf-controls button:disabled {
   opacity: 0.3;
   cursor: not-allowed;
 }
-
 .pdf-controls button:hover:not(:disabled) {
   background: rgba(214, 194, 122, 0.2);
 }
-
-/* ===== PAGE INPUT ===== */
+/* ===== SEITENZAHL-INPUT ===== */
 .page-input {
   width: 50px;
   text-align: center;
@@ -159,81 +144,78 @@
   padding: 0.1rem 0.3rem;
   font-size: 0.85rem;
 }
-
 .page-input:focus {
   outline: none;
   border-color: rgba(214, 194, 122, 1);
 }
-
+/* Spinner-Pfeile beim number-Input ausblenden */
 .page-input::-webkit-inner-spin-button,
 .page-input::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
-
 .page-input[type=number] {
   -moz-appearance: textfield;
 }
-
+/* ===== CANVAS-ELEMENT INHALT ===== */
+/* Kein overflow-clip — Inhalt soll vollständig sichtbar sein */
 .canvas-item-content {
   width: 100%;
   overflow: auto;
   display: flex;
   flex-direction: column;
   background: transparent;
-  /* Keine feste Höhe — passt sich dem Inhalt an */
 }
-
+/* ===== CANVAS-ELEMENT WRAPPER ===== */
+/* Absolut positioniert innerhalb von #capture — ermöglicht freies Verschieben */
 .canvas-item-wrapper {
   position: absolute;
-  background: transparent; /* ← war #222, das war die schwarze Fläche */
+  background: transparent;
   border: 1px solid rgba(214, 194, 122, 0.25);
   border-radius: 6px;
   overflow: hidden;
   min-width: 200px;
   min-height: 100px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-  will-change: transform;
-  touch-action: none;
+  will-change: transform; /* GPU-Beschleunigung für flüssige Drag-Animation */
+  touch-action: none;     /* verhindert Browser-Scroll während Touch-Drag */
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
 }
-
+/* ===== BILDER & PDF-CANVAS ===== */
+.canvas-image,
 .pdf-canvas {
   display: block;
   width: 100%;
-  height: auto; /* ← wichtig: canvas skaliert sich selbst */
-  pointer-events: none;
-}
-
-.canvas-image {
-  display: block;
-  width: 100%;
   height: auto;
-  pointer-events: none;
+  pointer-events: none; /* Klicks gehen durch zum Wrapper-Drag-Handler */
 }
-
+/* ===== SCROLL-WRAPPER ===== */
+/* Äußerer Scroll-Container — scrollt den gesamten Canvas-Bereich */
 .canvas-scroll-wrapper {
   flex: 1;
   overflow: auto;
   padding: 16px;
-  /* Flüssiges Scrolling */
   -webkit-overflow-scrolling: touch;
   scroll-behavior: smooth;
   will-change: scroll-position;
 }
-
+/* ===== CANVAS-DIV (Zeichenfläche) ===== */
+/* Aufnahme-Container für alle absolut positionierten Items */
 .canvas_div {
   position: relative;
-  background: transparent; /* ← kein dunkler Hintergrund */
+  background: transparent;
   border: none;
-  min-width: 320px;
   min-height: 600px;
-  width: fit-content;      /* ← passt sich dem Inhalt an */
-  min-width: 100%;         /* ← aber mindestens volle Breite */
+  width: fit-content;
+  min-width: 100%; /* mindestens volle Scroll-Wrapper-Breite */
   box-sizing: border-box;
 }
+/* ===== RESIZE-HANDLE ===== */
+/* Dreieck-Griff unten rechts zum Skalieren des Wrappers */
 .resize-handle {
-  position: absolute;      /* relativ zum wrapper, NICHT zum scroll-inhalt */
+  position: absolute;
   bottom: 0;
   right: 0;
   width: 16px;
@@ -245,10 +227,9 @@
     rgba(214, 194, 122, 0.6) 50%
   );
   border-radius: 0 0 6px 0;
-  z-index: 100;             /* ← hoch genug damit es immer sichtbar bleibt */
+  z-index: 10;
   pointer-events: all;
 }
-
 .resize-handle:hover {
   background: linear-gradient(
     135deg,
@@ -256,47 +237,29 @@
     rgba(214, 194, 122, 1) 50%
   );
 }
-
-.canvas-image {
-  display: block;
-  width: 100%;
-  height: auto;
-  pointer-events: none;
-}
-
-.pdf-canvas {
-  display: block;
-  width: 100%;
-  pointer-events: none;
-}
-
+/* ===== LAYER-KARTE ===== */
 .layer-card {
   cursor: grab;
 }
-
 .layer-card:active {
   cursor: grabbing;
   border-color: rgba(214, 194, 122, 0.9);
 }
-
 /* ===== DROPDOWN ===== */
 .dropdown-menu {
   background-color: #1e1e1e;
   border: 1px solid rgba(214, 194, 122, 0.35);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
 }
-
 .dropdown-item {
   color: rgba(214, 194, 122, 0.85);
   font-size: 0.875rem;
 }
-
 .dropdown-item:hover {
   background-color: rgba(214, 194, 122, 0.1);
   color: #e6d8a8;
 }
-
-/* ===== CONTEXT MENU ===== */
+/* ===== CONTEXT-MENU ===== */
 .context-menu {
   position: fixed;
   z-index: 9999;
@@ -307,7 +270,6 @@
   min-width: 180px;
   padding: 0.25rem 0;
 }
-
 .context-menu ul li {
   padding: 0.4rem 1rem;
   color: rgba(214, 194, 122, 0.85);
@@ -315,12 +277,11 @@
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
-
 .context-menu ul li:hover:not(.context-menu-header):not(.context-menu-divider) {
   background-color: rgba(214, 194, 122, 0.1);
   color: #e6d8a8;
 }
-
+/* Label-Zeile im Context-Menu (nicht klickbar) */
 .context-menu-header {
   padding: 0.3rem 1rem !important;
   font-size: 0.75rem !important;
@@ -329,7 +290,7 @@
   letter-spacing: 0.05em;
   cursor: default !important;
 }
-
+/* Trennlinie im Context-Menu */
 .context-menu-divider {
   border-top: 1px solid rgba(214, 194, 122, 0.2);
   margin: 0.25rem 0;
