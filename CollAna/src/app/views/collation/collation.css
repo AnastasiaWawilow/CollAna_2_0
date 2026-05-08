@@ -67,6 +67,7 @@
   flex: 1;
   overflow: auto;
   position: relative;
+  background: transparent !important;
 }
 
 /* ===== SCROLL-WRAPPER ===== */
@@ -74,6 +75,7 @@
   flex: 1;
   overflow: auto;
   padding: 16px;
+  background: transparent !important;
   -webkit-overflow-scrolling: touch;
   scroll-behavior: smooth;
 }
@@ -81,41 +83,28 @@
 /* ===== CANVAS-DIV ===== */
 .canvas_div {
   position: relative;
-  background: transparent;
+  background: transparent !important;
   min-height: 600px;
   width: fit-content;
   min-width: 100%;
   box-sizing: border-box;
 }
 
-/* ===== CANVAS-ELEMENT WRAPPER ===== */
-.canvas-item-wrapper {
-  position: absolute;
-  background: transparent;
-  border: 1px solid rgba(214, 194, 122, 0.25);
-  border-radius: 6px;
-  overflow: hidden;
-  min-width: 200px;
-  height: auto !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-  will-change: transform;
-  touch-action: none;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-}
-
-/* ===== TOOLBAR ===== */
+/* ===== TOOLBAR — original dunkel ===== */
 .canvas-item-toolbar {
   cursor: grab;
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.3rem 0.6rem;
+  padding: 0 0.6rem;
+  height: 42px;
   background: #2a2a2a;
-  border-bottom: 1px solid rgba(214, 194, 122, 0.2);
+  border: 1px solid rgba(214, 194, 122, 0.25);
+  border-radius: 6px;
   user-select: none;
   flex-shrink: 0;
+  box-sizing: border-box;
+  margin-bottom: 0;
 }
 
 .canvas-item-toolbar:active {
@@ -123,47 +112,149 @@
 }
 
 .item-title {
-  color: rgba(214, 194, 122, 0.85);
+  color: rgba(214, 194, 122, 0.9);
   font-weight: 500;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 200px;
+  max-width: 180px;
+  flex-shrink: 1;
 }
 
-/* ===== CANVAS-INHALT ===== */
-.canvas-item-content {
-  width: 100%;
-  overflow: hidden;
-  display: block;
+/* ===== TOOLBAR-DIVIDER ===== */
+.toolbar-divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(214, 194, 122, 0.2);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+/* ===== THRESHOLD-BAR — weißer Hintergrund, feste Höhe ===== */
+.threshold-bar {
+  background: #ffffff;
+  border-radius: 4px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 26px;
+  box-sizing: border-box;
+}
+
+/* ===== TINT-BAR — weißer Hintergrund, feste Höhe ===== */
+.tint-bar {
+  background: #ffffff;
+  border-radius: 4px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 26px;
+  box-sizing: border-box;
+}
+
+.threshold-icon {
+  color: #444;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.threshold-slider {
+  width: 80px;
+  height: 4px;
+  accent-color: #222;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.threshold-value {
+  font-size: 11px;
+  color: #222;
+  font-weight: 600;
+  min-width: 26px;
+  text-align: right;
+}
+
+.threshold-reset {
+  background: none;
+  border: none;
+  color: #888;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+  line-height: 1;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.threshold-reset:hover {
+  color: #111;
+}
+
+.tint-color-picker {
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid #aaa;
+  border-radius: 3px;
+  padding: 0;
   background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
-/* ===== CANVAS (Bild + PDF) ===== */
-.item-canvas {
-  display: block;
-  width: 100%;
-  height: auto;
-  pointer-events: none;
+.tint-color-picker::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.tint-color-picker::-webkit-color-swatch {
+  border: none;
+  border-radius: 2px;
+}
+
+/* ===== ENTFERNEN-BUTTON ===== */
+.btn-remove {
+  background: transparent;
+  border: 1px solid rgba(214, 194, 122, 0.3);
+  color: rgba(214, 194, 122, 0.7);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 7px;
+  margin-left: auto;
+  border-radius: 4px;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  flex-shrink: 0;
+}
+
+.btn-remove:hover {
+  background: rgba(200, 50, 50, 0.15);
+  border-color: rgba(200, 80, 80, 0.6);
+  color: #e88;
 }
 
 /* ===== PDF-STEUERELEMENTE ===== */
 .pdf-controls {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  color: rgba(214, 194, 122, 0.85);
-  font-size: 0.85rem;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  color: rgba(214, 194, 122, 0.8);
+  flex-shrink: 0;
 }
 
 .pdf-controls button {
   background: transparent;
-  border: 1px solid rgba(214, 194, 122, 0.6);
-  color: rgba(214, 194, 122, 0.85);
-  padding: 0.2rem 0.5rem;
+  border: 1px solid rgba(214, 194, 122, 0.3);
+  color: rgba(214, 194, 122, 0.8);
+  padding: 0.15rem 0.45rem;
   border-radius: 4px;
   cursor: pointer;
+  font-size: 0.85rem;
   transition: background 0.15s;
 }
 
@@ -173,24 +264,24 @@
 }
 
 .pdf-controls button:hover:not(:disabled) {
-  background: rgba(214, 194, 122, 0.2);
+  background: rgba(214, 194, 122, 0.1);
 }
 
 /* ===== SEITENZAHL-INPUT ===== */
 .page-input {
-  width: 50px;
+  width: 44px;
   text-align: center;
-  background: transparent;
-  border: 1px solid rgba(214, 194, 122, 0.6);
-  color: rgba(214, 194, 122, 0.85);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(214, 194, 122, 0.3);
+  color: rgba(214, 194, 122, 0.9);
   border-radius: 4px;
-  padding: 0.1rem 0.3rem;
-  font-size: 0.85rem;
+  padding: 0.1rem 0.2rem;
+  font-size: 0.8rem;
 }
 
 .page-input:focus {
   outline: none;
-  border-color: rgba(214, 194, 122, 1);
+  border-color: rgba(214, 194, 122, 0.7);
 }
 
 .page-input::-webkit-inner-spin-button,
@@ -203,94 +294,68 @@
   -moz-appearance: textfield;
 }
 
+/* ===== CANVAS ===== */
+.item-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+  background: transparent !important;
+  mix-blend-mode: multiply;   /* ← helle Pixel verschwinden optisch */
+}
+
+.canvas-item-content {
+  width: 100%;
+  display: block;
+  background: transparent !important;
+  overflow: visible !important;
+}
+
+.canvas-item-wrapper {
+  position: absolute;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+  min-width: 200px;
+  height: auto !important;
+  will-change: transform;
+  touch-action: none;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
 /* ===== RESIZE-HANDLE ===== */
 .resize-handle {
   position: absolute;
+  top: 0;
   bottom: 0;
-  right: 0;
+  right: -8px;
   width: 16px;
-  height: 16px;
   cursor: e-resize;
-  background: linear-gradient(
-    135deg,
-    transparent 50%,
-    rgba(214, 194, 122, 0.6) 50%
-  );
-  border-radius: 0 0 6px 0;
   z-index: 10;
   pointer-events: all;
-}
-
-.resize-handle:hover {
-  background: linear-gradient(
-    135deg,
-    transparent 50%,
-    rgba(214, 194, 122, 1) 50%
-  );
-}
-
-/* ===== ENTFERNEN-BUTTON ===== */
-.btn-remove {
-  background: transparent;
-  border: 1px solid rgba(214, 194, 122, 0.4);
-  color: #d6c27a;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px 7px;
-  margin-left: auto;
-  border-radius: 4px;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
-}
-
-.btn-remove:hover {
-  background: rgba(214, 194, 122, 0.2);
-  border-color: #d6c27a;
-  color: #f0e0a0;
-}
-
-/* ===== THRESHOLD-SLIDER ===== */
-.threshold-bar {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.15s;
 }
 
-.threshold-icon {
-  color: rgba(214, 194, 122, 0.5);
-  font-size: 11px;
-  flex-shrink: 0;
+.canvas-item-wrapper:hover .resize-handle {
+  opacity: 1;
 }
 
-.threshold-slider {
-  width: 80px;
-  height: 4px;
-  accent-color: rgba(214, 194, 122, 0.8);
-  cursor: pointer;
-  flex-shrink: 0;
+.resize-handle::after {
+  content: '';
+  width: 4px;
+  height: 40px;
+  background: rgba(214, 194, 122, 0.4);
+  border-radius: 2px;
 }
 
-.threshold-value {
-  font-size: 10px;
-  color: rgba(214, 194, 122, 0.6);
-  min-width: 22px;
-  text-align: right;
-}
-
-.threshold-reset {
-  background: none;
-  border: none;
-  color: rgba(214, 194, 122, 0.4);
-  cursor: pointer;
-  font-size: 13px;
-  padding: 0 2px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-
-.threshold-reset:hover {
-  color: rgba(214, 194, 122, 1);
+.resize-handle:hover::after {
+  background: rgba(214, 194, 122, 0.9);
 }
 
 /* ===== DROPDOWN ===== */
@@ -320,6 +385,12 @@
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
   min-width: 180px;
   padding: 0.25rem 0;
+}
+
+.context-menu ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 .context-menu ul li {
