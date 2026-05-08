@@ -48,7 +48,7 @@
   <!-- ===== HAUPTINHALT ===== -->
   <div class="main-content">
 
-    <!-- Versteckter File-Input — wird per triggerImport() programmatisch geöffnet -->
+    <!-- Versteckter File-Input -->
     <input
       id="import-file-input"
       type="file"
@@ -60,10 +60,9 @@
     <!-- Scrollbarer Container um die Zeichenfläche -->
     <div class="canvas-scroll-wrapper">
 
-      <!-- Zeichenfläche: Anker für absolut positionierte Canvas-Items -->
+      <!-- Zeichenfläche -->
       <div id="capture" class="canvas_div" #captureEl>
 
-        <!-- Jedes Item wird als absolut positionierter Wrapper dargestellt -->
         @for (item of items; track item.id) {
         <div
           class="canvas-item-wrapper"
@@ -71,24 +70,15 @@
           [style.left.px]="item.posX"
           [style.top.px]="item.posY"
           [style.width.px]="item.width ?? 600"
-          [style.height.px]="item.height ?? 400"
         >
 
-          <!-- Toolbar: Titel + optionale PDF-Navigation + Schließen-Button -->
-          <!-- mousedown hier startet den Drag des gesamten Items -->
+          <!-- Toolbar -->
           <div class="canvas-item-toolbar" (mousedown)="onDragStart($event, item)">
-
             <span class="item-title" [title]="item.fileName">{{ item.fileName }}</span>
 
-              <!-- PDF-Seitennavigation (nur bei PDF-Items) -->
               @if (item.type === 'pdf') {
         <div class="pdf-controls">
-          <button
-            (click)="prevPage(item)"
-            [disabled]="item.currentPage <= 1"
-            title="Vorherige Seite"
-          >&#8249;</button>
-
+          <button (click)="prevPage(item)" [disabled]="item.currentPage <= 1" title="Vorherige Seite">&#8249;</button>
           <input
             type="number"
             class="page-input"
@@ -98,30 +88,34 @@
             (change)="goToPage(item, $any($event.target).value)"
             title="Zur Seite springen"
           />
-
           <span>/ {{ item.totalPages }}</span>
-
-          <button
-            (click)="nextPage(item)"
-            [disabled]="item.currentPage >= item.totalPages"
-            title="Nächste Seite"
-          >&#8250;</button>
+          <button (click)="nextPage(item)" [disabled]="item.currentPage >= item.totalPages" title="Nächste Seite">&#8250;</button>
         </div>
         }
 
-        <!-- Item entfernen -->
-        <button
-          class="btn-remove ms-auto"
-          (click)="removeItem(item)"
-          title="Element entfernen"
-        >&times;</button>
+        <!-- Schwellwert-Slider in der Toolbar -->
+        <div class="threshold-bar" (mousedown)="$event.stopPropagation()">
+          <i class="fa fa-eye-slash threshold-icon" title="Weiß-Transparenz"></i>
+          <input
+            type="range"
+            class="threshold-slider"
+            min="0"
+            max="100"
+            step="10"
+            [value]="item.whiteThreshold"
+            (input)="onThresholdChange(item, $any($event.target).value)"
+            title="Weiß-Transparenz: {{ item.whiteThreshold }}"
+                />
+                <span class="threshold-value">{{ item.whiteThreshold }}</span>
+                <button class="threshold-reset" (click)="resetTransparency(item)" title="Zurücksetzen">↺</button>
+              </div>
 
+              <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Element entfernen">&times;</button>
             </div>
             <!-- /Toolbar -->
 
             <!-- Inhalt: Bild oder PDF-Canvas -->
             <div class="canvas-item-content">
-
               @if (item.type === 'image') {
         <img
           [src]="item.src"
@@ -130,21 +124,14 @@
           draggable="false"
         />
         }
-
         @if (item.type === 'pdf') {
-        <!-- Canvas wird programmatisch mit pdfjs beschrieben -->
         <canvas [id]="item.canvasId" class="pdf-canvas"></canvas>
         }
-
         </div>
         <!-- /Inhalt -->
 
-        <!-- Resize-Handle unten rechts -->
-        <div
-          class="resize-handle"
-          (mousedown)="onResizeStart($event, item)"
-          title="Größe ändern"
-        ></div>
+        <!-- Resize-Handle -->
+        <div class="resize-handle" (mousedown)="onResizeStart($event, item)" title="Größe ändern"></div>
 
       </div>
       <!-- /canvas-item-wrapper -->
