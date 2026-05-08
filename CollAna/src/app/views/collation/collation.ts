@@ -58,7 +58,6 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   private resizingItem: CanvasItem | null = null;
   private resizeStartX = 0;
-  private resizeStartY = 0;
   private resizeStartW = 0;
 
   private layerDraggingItem: CanvasItem | null = null;
@@ -85,8 +84,18 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   // ══════════════════════════════════════════════════════
-  //  THRESHOLD – Weiß-Transparenz
+  //  GRAYSCALE + THRESHOLD
   // ══════════════════════════════════════════════════════
+
+  private toGrayscale(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const imageData = ctx.getImageData(0, 0, w, h);
+    const data = imageData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+      data[i] = data[i + 1] = data[i + 2] = lum;
+    }
+    ctx.putImageData(imageData, 0, 0);
+  }
 
   onThresholdChange(item: CanvasItem, value: string): void {
     item.whiteThreshold = Number(value);
@@ -108,31 +117,34 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   applyWhiteTransparency(item: CanvasItem): void {
-    if (item.type !== 'pdf') return;
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) return;
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+
     if (!item.originalImageData) {
+      this.toGrayscale(ctx, canvas.width, canvas.height);
       item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
     }
+
     const src = item.originalImageData;
     const result = new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
-    if (item.whiteThreshold > 0) {
-      const data = result.data;
-      const t = item.whiteThreshold;
+    const data = result.data;
+    const t = item.whiteThreshold;
+
+    if (t > 0) {
       for (let i = 0; i < data.length; i += 4) {
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        if (r >= t && g >= t && b >= t) {
-          const ratio = (Math.min(r, g, b) - t) / (255 - t);
-          data[i + 3] = Math.round((1 - ratio) * 255);
+        const lum = data[i]; // r=g=b nach Graustufen
+        if (lum >= t) {
+          data[i + 3] = Math.max(0, Math.round((1 - (lum - t) / (255 - t)) * 255));
         }
       }
     }
+
     ctx.putImageData(result, 0, 0);
   }
 
   // ══════════════════════════════════════════════════════
-  //  DRAG – Canvas
+  //  DRAG
   // ══════════════════════════════════════════════════════
 
   onDragStart(event: MouseEvent, item: CanvasItem): void {
@@ -213,6 +225,8 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (this.resizingItem) {
       if (this.resizingItem.type === 'pdf') {
         this.rerenderPDFToFit(this.resizingItem);
+      } else {
+        this.rerenderImageToFit(this.resizingItem);
       }
       this.resizingItem = null;
     }
@@ -239,6 +253,10 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (el) el.style.width = item.width + 'px';
   }
 
+  // ══════════════════════════════════════════════════════
+  //  RERENDER NACH RESIZE
+  // ══════════════════════════════════════════════════════
+
   private async rerenderPDFToFit(item: CanvasItem): Promise<void> {
     item.originalImageData = undefined;
     const page = await item.pdfDoc.getPage(item.currentPage);
@@ -253,9 +271,35 @@ export class Collation implements AfterViewInit, OnDestroy {
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     await page.render({ canvasContext: ctx, viewport }).promise;
     item.width = Math.ceil(viewport.width);
-    // height wird nicht gesetzt → CSS bestimmt die Höhe
-    if (item.whiteThreshold > 0) this.applyWhiteTransparency(item);
+    if (item.whiteThreshold > 0) {
+      this.toGrayscale(ctx, canvas.width, canvas.height);
+      item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      this.applyWhiteTransparency(item);
+    }
     this.cdr.detectChanges();
+  }
+
+  private rerenderImageToFit(item: CanvasItem): void {
+    item.originalImageData = undefined;
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
+    if (!canvas || !item.src) return;
+    const img = new Image();
+    img.onload = () => {
+      const targetWidth = item.width ?? Math.floor(window.innerWidth * 0.90);
+      const scale = targetWidth / img.naturalWidth;
+      canvas.width  = targetWidth;
+      canvas.height = Math.round(img.naturalHeight * scale);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      item.width = canvas.width;
+      if (item.whiteThreshold > 0) {
+        this.toGrayscale(ctx, canvas.width, canvas.height);
+        item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        this.applyWhiteTransparency(item);
+      }
+      this.cdr.detectChanges();
+    };
+    img.src = item.src;
   }
 
   // ══════════════════════════════════════════════════════
@@ -306,11 +350,24 @@ export class Collation implements AfterViewInit, OnDestroy {
       whiteThreshold: 0,
     };
     this.items.push(item);
+    this.cdr.detectChanges();
+
     const img = new Image();
     img.onload = () => {
-      item.width = Math.floor(window.innerWidth * 0.90);
-      // height nicht setzen → CSS (height: auto) bestimmt die Höhe
-      this.setLoading(false);
+      const w = Math.floor(window.innerWidth * 0.90);
+      const h = Math.round(img.naturalHeight * (w / img.naturalWidth));
+      item.width = w;
+
+      // Auf Canvas zeichnen
+      setTimeout(() => {
+        const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
+        if (!canvas) { this.setLoading(false); return; }
+        canvas.width  = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+        ctx.drawImage(img, 0, 0, w, h);
+        this.setLoading(false);
+      }, 50);
     };
     img.onerror = () => {
       console.error('Bild konnte nicht geladen werden:', file.name);
@@ -345,7 +402,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       }
     };
     reader.onerror = () => {
-      console.error('FileReader-Fehler beim Lesen von:', file.name);
+      console.error('FileReader-Fehler:', file.name);
       this.setLoading(false);
     };
     reader.readAsArrayBuffer(file);
@@ -359,17 +416,17 @@ export class Collation implements AfterViewInit, OnDestroy {
     const scale = maxWidth / baseViewport.width;
     const viewport = page.getViewport({ scale });
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
-    if (!canvas) {
-      console.warn('Canvas-Element nicht gefunden:', item.canvasId);
-      return;
-    }
+    if (!canvas) { console.warn('Canvas nicht gefunden:', item.canvasId); return; }
     canvas.width  = viewport.width;
     canvas.height = viewport.height;
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     await page.render({ canvasContext: ctx, viewport }).promise;
     item.width = Math.ceil(viewport.width);
-    // height nicht setzen → CSS bestimmt die Höhe
-    if (item.whiteThreshold > 0) this.applyWhiteTransparency(item);
+    if (item.whiteThreshold > 0) {
+      this.toGrayscale(ctx, canvas.width, canvas.height);
+      item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      this.applyWhiteTransparency(item);
+    }
     this.cdr.detectChanges();
   }
 
@@ -382,17 +439,11 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   async prevPage(item: CanvasItem): Promise<void> {
-    if (item.currentPage > 1) {
-      item.currentPage--;
-      await this.renderPDFPage(item);
-    }
+    if (item.currentPage > 1) { item.currentPage--; await this.renderPDFPage(item); }
   }
 
   async nextPage(item: CanvasItem): Promise<void> {
-    if (item.currentPage < item.totalPages) {
-      item.currentPage++;
-      await this.renderPDFPage(item);
-    }
+    if (item.currentPage < item.totalPages) { item.currentPage++; await this.renderPDFPage(item); }
   }
 
   removeItem(item: CanvasItem): void {

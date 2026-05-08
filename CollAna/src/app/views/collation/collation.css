@@ -76,14 +76,12 @@
   padding: 16px;
   -webkit-overflow-scrolling: touch;
   scroll-behavior: smooth;
-  will-change: scroll-position;
 }
 
-/* ===== CANVAS-DIV (Zeichenfläche) ===== */
+/* ===== CANVAS-DIV ===== */
 .canvas_div {
   position: relative;
   background: transparent;
-  border: none;
   min-height: 600px;
   width: fit-content;
   min-width: 100%;
@@ -98,16 +96,16 @@
   border-radius: 6px;
   overflow: hidden;
   min-width: 200px;
+  height: auto !important;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
   will-change: transform;
   touch-action: none;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  height: auto !important;   /* Höhe folgt dem Inhalt */
 }
 
-/* ===== TOOLBAR (Drag-Handle) ===== */
+/* ===== TOOLBAR ===== */
 .canvas-item-toolbar {
   cursor: grab;
   display: flex;
@@ -134,67 +132,20 @@
   max-width: 200px;
 }
 
-/* ===== CANVAS-ELEMENT INHALT ===== */
+/* ===== CANVAS-INHALT ===== */
 .canvas-item-content {
   width: 100%;
   overflow: hidden;
-  display: block;            /* kein flex → Höhe folgt dem Kind */
+  display: block;
   background: transparent;
 }
 
-/* ===== BILDER & PDF-CANVAS ===== */
-.canvas-image,
-.pdf-canvas {
+/* ===== CANVAS (Bild + PDF) ===== */
+.item-canvas {
   display: block;
   width: 100%;
-  height: auto;              /* Höhe proportional zur Breite */
+  height: auto;
   pointer-events: none;
-}
-
-/* ===== RESIZE-HANDLE (nur Breite) ===== */
-.resize-handle {
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  width: 16px;
-  height: 16px;
-  cursor: e-resize;          /* nur horizontal */
-  background: linear-gradient(
-    135deg,
-    transparent 50%,
-    rgba(214, 194, 122, 0.6) 50%
-  );
-  border-radius: 0 0 6px 0;
-  z-index: 10;
-  pointer-events: all;
-}
-
-.resize-handle:hover {
-  background: linear-gradient(
-    135deg,
-    transparent 50%,
-    rgba(214, 194, 122, 1) 50%
-  );
-}
-
-/* ===== ENTFERNEN-BUTTON ===== */
-.btn-remove {
-  background: transparent;
-  border: 1px solid rgba(214, 194, 122, 0.4);
-  color: #d6c27a;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px 7px;
-  margin-left: auto;
-  border-radius: 4px;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
-}
-
-.btn-remove:hover {
-  background: rgba(214, 194, 122, 0.2);
-  border-color: #d6c27a;
-  color: #f0e0a0;
 }
 
 /* ===== PDF-STEUERELEMENTE ===== */
@@ -250,6 +201,96 @@
 
 .page-input[type=number] {
   -moz-appearance: textfield;
+}
+
+/* ===== RESIZE-HANDLE ===== */
+.resize-handle {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  cursor: e-resize;
+  background: linear-gradient(
+    135deg,
+    transparent 50%,
+    rgba(214, 194, 122, 0.6) 50%
+  );
+  border-radius: 0 0 6px 0;
+  z-index: 10;
+  pointer-events: all;
+}
+
+.resize-handle:hover {
+  background: linear-gradient(
+    135deg,
+    transparent 50%,
+    rgba(214, 194, 122, 1) 50%
+  );
+}
+
+/* ===== ENTFERNEN-BUTTON ===== */
+.btn-remove {
+  background: transparent;
+  border: 1px solid rgba(214, 194, 122, 0.4);
+  color: #d6c27a;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 7px;
+  margin-left: auto;
+  border-radius: 4px;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.btn-remove:hover {
+  background: rgba(214, 194, 122, 0.2);
+  border-color: #d6c27a;
+  color: #f0e0a0;
+}
+
+/* ===== THRESHOLD-SLIDER ===== */
+.threshold-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.threshold-icon {
+  color: rgba(214, 194, 122, 0.5);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.threshold-slider {
+  width: 80px;
+  height: 4px;
+  accent-color: rgba(214, 194, 122, 0.8);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.threshold-value {
+  font-size: 10px;
+  color: rgba(214, 194, 122, 0.6);
+  min-width: 22px;
+  text-align: right;
+}
+
+.threshold-reset {
+  background: none;
+  border: none;
+  color: rgba(214, 194, 122, 0.4);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 2px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.threshold-reset:hover {
+  color: rgba(214, 194, 122, 1);
 }
 
 /* ===== DROPDOWN ===== */
@@ -308,48 +349,4 @@
   margin: 0.25rem 0;
   padding: 0 !important;
   cursor: default !important;
-}
-
-/* ===== THRESHOLD-SLIDER ===== */
-.threshold-bar {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-}
-
-.threshold-icon {
-  color: rgba(214, 194, 122, 0.5);
-  font-size: 11px;
-  flex-shrink: 0;
-}
-
-.threshold-slider {
-  width: 80px;
-  height: 4px;
-  accent-color: rgba(214, 194, 122, 0.8);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.threshold-value {
-  font-size: 10px;
-  color: rgba(214, 194, 122, 0.6);
-  min-width: 22px;
-  text-align: right;
-}
-
-.threshold-reset {
-  background: none;
-  border: none;
-  color: rgba(214, 194, 122, 0.4);
-  cursor: pointer;
-  font-size: 13px;
-  padding: 0 2px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-
-.threshold-reset:hover {
-  color: rgba(214, 194, 122, 1);
 }
