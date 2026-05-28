@@ -96,6 +96,8 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   private readonly MAX_CANVAS_PIXELS = 16_000_000; // ~64MB pro RGBA-Bitmap
   private readonly MAX_CANVAS_DIM = 8192;          // Browser-/GPU-freundlich
+  private readonly CANVAS_SIDE_PADDING = 32;
+  private readonly VIEWPORT_MARGIN = 80;
 
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone) {}
 
@@ -118,12 +120,15 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   private getAvailableCanvasWidth(): number {
-    const containerWidth =
+    const wrapperWidth =
       this.scrollWrapper?.nativeElement?.clientWidth ??
       this.captureEl?.nativeElement?.clientWidth ??
       window.innerWidth;
 
-    return Math.max(MIN_WIDTH, Math.floor(containerWidth));
+    const wrapperLimit = Math.max(MIN_WIDTH, Math.floor(wrapperWidth - this.CANVAS_SIDE_PADDING));
+    const viewportLimit = Math.max(MIN_WIDTH, Math.floor(window.innerWidth - this.VIEWPORT_MARGIN));
+
+    return Math.max(MIN_WIDTH, Math.min(wrapperLimit, viewportLimit));
   }
 
   private fitImageSize(nw: number, nh: number, targetW: number): { w: number; h: number } {
@@ -350,7 +355,11 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (this.resizingItem) {
       this.ngZone.runOutsideAngular(() => {
         const dx = event.clientX - this.resizeStartX;
-        this.resizingItem!.width = Math.max(MIN_WIDTH, this.resizeStartW + dx);
+        const maxWidth = this.getAvailableCanvasWidth();
+        this.resizingItem!.width = Math.max(
+          MIN_WIDTH,
+          Math.min(maxWidth, this.resizeStartW + dx)
+        );
         this.applyWidth(this.resizingItem!);
       });
     }
@@ -414,7 +423,8 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     const img = new Image();
     img.onload = () => {
-      const targetWidth = item.width ?? this.getAvailableCanvasWidth();
+      const availableWidth = this.getAvailableCanvasWidth();
+      const targetWidth = Math.min(availableWidth, item.width ?? availableWidth);
       const { w, h } = this.fitImageSize(img.naturalWidth, img.naturalHeight, targetWidth);
 
       canvas.width = w;
@@ -512,8 +522,8 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     const img = new Image();
     img.onload = () => {
-      const targetW = this.getAvailableCanvasWidth();
-      const { w, h } = this.fitImageSize(img.naturalWidth, img.naturalHeight, targetW);
+      const availableWidth = this.getAvailableCanvasWidth();
+      const { w, h } = this.fitImageSize(img.naturalWidth, img.naturalHeight, availableWidth);
       item.width = w;
 
       setTimeout(() => {
@@ -591,7 +601,11 @@ export class Collation implements AfterViewInit, OnDestroy {
   async renderPDFPage(item: CanvasItem, applyExistingEffects = true): Promise<void> {
     const page = await item.pdfDoc.getPage(item.currentPage);
     const baseViewport = page.getViewport({ scale: 1 });
-    const desiredWidth = Math.max(MIN_WIDTH, item.width ?? this.getAvailableCanvasWidth());
+    const availableWidth = this.getAvailableCanvasWidth();
+    const desiredWidth = Math.min(
+      availableWidth,
+      Math.max(MIN_WIDTH, item.width ?? availableWidth)
+    );
     const rawScale = desiredWidth / baseViewport.width;
     const rawWidth = baseViewport.width * rawScale;
     const { w: safeWidth } = this.fitImageSize(baseViewport.width, baseViewport.height, rawWidth);
