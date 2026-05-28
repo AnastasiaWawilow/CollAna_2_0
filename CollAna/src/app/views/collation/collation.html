@@ -3,7 +3,10 @@
   <!-- ===== SIDEBAR ===== -->
   <div class="sidebar">
 
-    <div class="sidebar-item" ngbDropdown placement="right">
+    <div class="sidebar-item"
+         ngbDropdown
+         placement="right"
+         container="body">
       <button class="sidebar-btn" ngbDropdownToggle title="Import">
         <i class="fa fa-file-import"></i>
       </button>
@@ -14,7 +17,10 @@
       </div>
     </div>
 
-    <div class="sidebar-item" ngbDropdown placement="right">
+    <div class="sidebar-item"
+         ngbDropdown
+         placement="right"
+         container="body">
       <button class="sidebar-btn" ngbDropdownToggle title="Export">
         <i class="fa fa-file-export"></i>
       </button>
@@ -56,62 +62,63 @@
       <div id="capture" class="canvas_div" #captureEl>
 
         @for (item of items; track item.id) {
-        <div
-          class="canvas-item-wrapper"
-          [id]="'wrapper-' + item.id"
-          [style.left.px]="item.posX"
-          [style.top.px]="item.posY"
-          [style.width.px]="item.width ?? 600"
-        >
+          <div
+            class="canvas-item-wrapper"
+            [id]="'wrapper-' + item.id"
+            [style.left.px]="item.posX"
+            [style.top.px]="item.posY"
+            [style.width.px]="item.width ?? 600"
+          >
 
-          <!-- Toolbar -->
-          <div class="canvas-item-toolbar" (mousedown)="onDragStart($event, item)">
-            <span class="item-title" [title]="item.fileName">{{ item.fileName }}</span>
+            <!-- Toolbar -->
+            <div class="canvas-item-toolbar" (mousedown)="onDragStart($event, item)">
+              <span class="item-title" [title]="item.fileName">{{ item.fileName }}</span>
 
               @if (item.type === 'pdf') {
-        <div class="pdf-controls">
-          <button (click)="prevPage(item)" [disabled]="item.currentPage <= 1">&#8249;</button>
-          <input
-            type="number"
-            class="page-input"
-            [value]="item.currentPage"
-            [min]="1"
-            [max]="item.totalPages"
-            (change)="goToPage(item, $any($event.target).value)"
-          />
-          <span>/ {{ item.totalPages }}</span>
-          <button (click)="nextPage(item)" [disabled]="item.currentPage >= item.totalPages">&#8250;</button>
-        </div>
-        }
-        <div class="tint-bar" (mousedown)="$event.stopPropagation()">
-          <i class="fa fa-palette threshold-icon" title="Farbe"></i>
-          <input
-            type="color"
-            class="tint-color-picker"
-            [value]="item.tintColor"
-            (input)="onTintColorChange(item, $any($event.target).value)"
-            title="Farbe wählen"
-          />
-        </div>
+                <div class="pdf-controls">
+                  <button (click)="prevPage(item)" [disabled]="item.currentPage <= 1">&#8249;</button>
+                  <input
+                    type="number"
+                    class="page-input"
+                    [value]="item.currentPage"
+                    [min]="1"
+                    [max]="item.totalPages"
+                    (change)="goToPage(item, $any($event.target).value)"
+                  />
+                  <span>/ {{ item.totalPages }}</span>
+                  <button (click)="nextPage(item)" [disabled]="item.currentPage >= item.totalPages">&#8250;</button>
+                </div>
+              }
 
-        <div class="threshold-bar" (mousedown)="$event.stopPropagation()">
-          <i class="fa fa-eye-slash threshold-icon" title="Hintergrund-Transparenz"></i>
-          <input
-            type="range"
-            class="threshold-slider"
-            min="0"
-            max="100"
-            step="5"
-            [value]="item.whiteThreshold"
-            (input)="onThresholdChange(item, $any($event.target).value)"
-            title="Transparenz: {{ item.whiteThreshold }}"
-  />
-  <span class="threshold-value">{{ item.whiteThreshold }}</span>
-  <button class="threshold-reset" (click)="resetTransparency(item)" title="Zurücksetzen">↺</button>
-</div>
-
-                <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Entfernen">&times;</button>
+              <div class="tint-bar" (mousedown)="$event.stopPropagation()">
+                <i class="fa fa-palette threshold-icon" title="Farbe"></i>
+                <input
+                  type="color"
+                  class="tint-color-picker"
+                  [value]="item.tintColor"
+                  (input)="onTintColorChange(item, $any($event.target).value)"
+                  title="Farbe wählen"
+                />
               </div>
+
+              <div class="threshold-bar" (mousedown)="$event.stopPropagation()">
+                <i class="fa fa-eye-slash threshold-icon" title="Hintergrund-Transparenz"></i>
+                <input
+                  type="range"
+                  class="threshold-slider"
+                  min="0"
+                  max="100"
+                  step="5"
+                  [value]="item.whiteThreshold"
+                  (input)="onThresholdChange(item, $any($event.target).value)"
+                  title="Transparenz: {{ item.whiteThreshold }}"
+                />
+                <span class="threshold-value">{{ item.whiteThreshold }}</span>
+                <button class="threshold-reset" (click)="resetTransparency(item)" title="Zurücksetzen">↺</button>
+              </div>
+
+              <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Entfernen">&times;</button>
+            </div>
 
             <!-- Canvas (für Bild UND PDF) -->
             <div class="canvas-item-content">

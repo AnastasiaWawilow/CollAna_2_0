@@ -33,7 +33,8 @@ export interface CanvasItem {
   originalImageData?: ImageData;
   tintColor: string;
   tintStrength: number;
-  pixelOpacity: number; // 0–255, Transparenz der sichtbaren Pixel
+  pixelOpacity: number;
+  effectsApplied: boolean;
 }
 
 const ALLOWED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'pdf']);
@@ -71,13 +72,16 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly LAYER_SCALE = 8;
 
   private readonly TINT_COLORS = [
-    '#5d73e5',
     '#000000', // schwarz (Standard)
     '#e63946',
+    '#5d73e5',
     '#457b9d',
     '#e9c46a',
     '#2a9d8f',
   ];
+
+  private readonly MAX_CANVAS_PIXELS = 16_000_000; // ~64MB pro RGBA-Bitmap
+  private readonly MAX_CANVAS_DIM = 8192;          // Browser-/GPU-freundlich
 
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone) {}
 
@@ -93,6 +97,37 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.items.forEach(item => {
       if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
     });
+  }
+
+  private fitImageSize(nw: number, nh: number, targetW: number): { w: number; h: number } {
+    let w = Math.max(1, Math.floor(targetW));
+    let h = Math.max(1, Math.round(nh * (w / nw)));
+
+    // Einzelne Dimensionen begrenzen
+    if (w > this.MAX_CANVAS_DIM) {
+      const f = this.MAX_CANVAS_DIM / w;
+      w = Math.max(1, Math.floor(w * f));
+      h = Math.max(1, Math.floor(h * f));
+    }
+    if (h > this.MAX_CANVAS_DIM) {
+      const f = this.MAX_CANVAS_DIM / h;
+      w = Math.max(1, Math.floor(w * f));
+      h = Math.max(1, Math.floor(h * f));
+    }
+
+    // Gesamtpixel begrenzen
+    const pixels = w * h;
+    if (pixels > this.MAX_CANVAS_PIXELS) {
+      const f = Math.sqrt(this.MAX_CANVAS_PIXELS / pixels);
+      w = Math.max(1, Math.floor(w * f));
+      h = Math.max(1, Math.floor(h * f));
+    }
+
+    return { w, h };
+  }
+
+  private canReadImageData(w: number, h: number): boolean {
+    return w > 0 && h > 0 && w * h <= this.MAX_CANVAS_PIXELS;
   }
 
   // ══════════════════════════════════════════════════════
@@ -114,6 +149,8 @@ export class Collation implements AfterViewInit, OnDestroy {
   // ══════════════════════════════════════════════════════
 
   applyEffects(item: CanvasItem): void {
+    item.effectsApplied = true;
+
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) return;
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
@@ -139,12 +176,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     const tb = parseInt(item.tintColor.slice(5, 7), 16);
     const intensity = item.tintStrength / 100;
 
-    // t=0 → cutoff=255 → nichts transparent
-    // t=100 → cutoff=155 → helle Pixel weg
-    // t=200 → cutoff=55 → fast alles weg
     const cutoff = 255 - item.whiteThreshold;
     const edge = 20;
-    const maxAlpha = item.pixelOpacity; // 0–255
+    const maxAlpha = item.pixelOpacity;
 
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i];
@@ -157,13 +191,12 @@ export class Collation implements AfterViewInit, OnDestroy {
       if (item.whiteThreshold === 0) {
         data[i + 3] = maxAlpha;
       } else if (lum >= cutoff + edge) {
-        data[i + 3] = 0; // transparent
+        data[i + 3] = 0;
         continue;
       } else if (lum > cutoff - edge) {
-        // weicher Übergang, skaliert auf maxAlpha
         data[i + 3] = Math.round(((cutoff + edge - lum) / (2 * edge)) * maxAlpha);
       } else {
-        data[i + 3] = maxAlpha; // sichtbar, aber leicht transparent
+        data[i + 3] = maxAlpha;
       }
 
       // ── Einfärben ──
@@ -186,28 +219,51 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   onThresholdChange(item: CanvasItem, value: string): void {
     item.whiteThreshold = Number(value);
-    this.applyEffects(item);
+    item.effectsApplied = true;
+    this.applyEffectsAndRefresh(item);
   }
 
   onTintColorChange(item: CanvasItem, color: string): void {
     item.tintColor = color;
-    this.applyEffects(item);
+    item.effectsApplied = true;
+    this.applyEffectsAndRefresh(item);
   }
 
   onTintStrengthChange(item: CanvasItem, value: string): void {
     item.tintStrength = Number(value);
-    this.applyEffects(item);
+    item.effectsApplied = true;
+    this.applyEffectsAndRefresh(item);
   }
 
   onPixelOpacityChange(item: CanvasItem, value: string): void {
     item.pixelOpacity = Number(value);
+    item.effectsApplied = true;
+    this.applyEffectsAndRefresh(item);
+  }
+
+  private async applyEffectsAndRefresh(item: CanvasItem): Promise<void> {
+    // Aktuelle Seite sofort anwenden
     this.applyEffects(item);
+
+    if (item.type !== 'pdf' || item.totalPages <= 1) return;
+
+    // Alle anderen Seiten im Hintergrund vorrendern
+    const currentPage = item.currentPage;
+    for (let p = 1; p <= item.totalPages; p++) {
+      if (p === currentPage) continue;
+      item.currentPage = p;
+      await this.renderPDFPage(item);
+    }
+    // Zurück zur aktuellen Seite
+    item.currentPage = currentPage;
+    await this.renderPDFPage(item);
   }
 
   resetTransparency(item: CanvasItem): void {
     item.whiteThreshold = 0;
     item.tintStrength = 0;
     item.pixelOpacity = 200;
+    item.effectsApplied = false;
     if (!item.originalImageData) return;
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) return;
@@ -351,9 +407,11 @@ export class Collation implements AfterViewInit, OnDestroy {
     await page.render({ canvasContext: ctx, viewport }).promise;
     item.width = Math.ceil(viewport.width);
     item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    if (item.whiteThreshold > 0 || item.tintStrength > 0) {
-      this.toGrayscale(ctx, canvas.width, canvas.height);
-      item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    if (item.effectsApplied) {
+      if (item.whiteThreshold > 0 || item.tintStrength > 0) {
+        this.toGrayscale(ctx, canvas.width, canvas.height);
+        item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      }
       this.applyEffects(item);
     }
     this.cdr.detectChanges();
@@ -363,23 +421,41 @@ export class Collation implements AfterViewInit, OnDestroy {
     item.originalImageData = undefined;
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas || !item.src) return;
+
     const img = new Image();
     img.onload = () => {
-      const targetWidth = item.width ?? Math.floor(window.innerWidth * 0.90);
-      const scale = targetWidth / img.naturalWidth;
-      canvas.width  = targetWidth;
-      canvas.height = Math.round(img.naturalHeight * scale);
+      const targetW = item.width ?? Math.floor(window.innerWidth * 0.90);
+      const { w, h } = this.fitImageSize(img.naturalWidth, img.naturalHeight, targetW);
+
+      canvas.width = w;
+      canvas.height = h;
+
       const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      item.width = canvas.width;
-      item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      if (item.whiteThreshold > 0 || item.tintStrength > 0) {
-        this.toGrayscale(ctx, canvas.width, canvas.height);
-        item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+
+      item.width = w;
+
+      if (this.canReadImageData(w, h)) {
+        item.originalImageData = ctx.getImageData(0, 0, w, h);
+      } else {
+        item.originalImageData = undefined;
+        console.warn('ImageData übersprungen (zu groß):', w, h);
+      }
+
+      if (item.effectsApplied && item.originalImageData) {
+        if (item.whiteThreshold > 0 || item.tintStrength > 0) {
+          this.toGrayscale(ctx, w, h);
+          if (this.canReadImageData(w, h)) {
+            item.originalImageData = ctx.getImageData(0, 0, w, h);
+          }
+        }
         this.applyEffects(item);
       }
+
       this.cdr.detectChanges();
     };
+
     img.src = item.src;
   }
 
@@ -430,6 +506,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.setLoading(true);
     const id = 'item-' + (++this.itemCounter);
     const posY = this.getNextYPosition();
+
     const item: CanvasItem = {
       id, type: 'image', fileName: file.name,
       src: URL.createObjectURL(file),
@@ -440,31 +517,45 @@ export class Collation implements AfterViewInit, OnDestroy {
       tintColor: this.getNextTintColor(),
       tintStrength: 0,
       pixelOpacity: 200,
+      effectsApplied: false,
     };
+
     this.items.push(item);
     this.cdr.detectChanges();
 
     const img = new Image();
     img.onload = () => {
-      const w = Math.floor(window.innerWidth * 0.90);
-      const h = Math.round(img.naturalHeight * (w / img.naturalWidth));
+      const targetW = Math.floor(window.innerWidth * 0.90);
+      const { w, h } = this.fitImageSize(img.naturalWidth, img.naturalHeight, targetW);
       item.width = w;
+
       setTimeout(() => {
         const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
         if (!canvas) { this.setLoading(false); return; }
-        canvas.width  = w;
+
+        canvas.width = w;
         canvas.height = h;
+
         const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.clearRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
-        item.originalImageData = ctx.getImageData(0, 0, w, h);
+
+        if (this.canReadImageData(w, h)) {
+          item.originalImageData = ctx.getImageData(0, 0, w, h);
+        } else {
+          item.originalImageData = undefined;
+          console.warn('ImageData übersprungen (zu groß):', w, h);
+        }
+
         this.setLoading(false);
       }, 50);
     };
+
     img.onerror = () => {
       console.error('Bild konnte nicht geladen werden:', file.name);
       this.setLoading(false);
     };
+
     img.src = item.src!;
   }
 
@@ -486,6 +577,7 @@ export class Collation implements AfterViewInit, OnDestroy {
           tintColor: this.getNextTintColor(),
           tintStrength: 0,
           pixelOpacity: 200,
+          effectsApplied: false,
         };
         this.items.push(item);
         this.setLoading(false);
@@ -519,11 +611,16 @@ export class Collation implements AfterViewInit, OnDestroy {
     await page.render({ canvasContext: ctx, viewport }).promise;
     item.width = Math.ceil(viewport.width);
     item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    if (item.whiteThreshold > 0 || item.tintStrength > 0) {
-      this.toGrayscale(ctx, canvas.width, canvas.height);
-      item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+    // Effekte nur anwenden wenn User sie bereits gesetzt hat
+    if (item.effectsApplied) {
+      if (item.whiteThreshold > 0 || item.tintStrength > 0) {
+        this.toGrayscale(ctx, canvas.width, canvas.height);
+        item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      }
       this.applyEffects(item);
     }
+
     this.cdr.detectChanges();
   }
 

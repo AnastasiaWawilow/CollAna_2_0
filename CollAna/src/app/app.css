@@ -56,18 +56,38 @@ html, body {
 }
 
 main {
-  flex: 1 0 auto;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
+}
+
+main > .flex-fill {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+main > .flex-fill > * {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .page-wrapper {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
 }
 
 footer {
   flex-shrink: 0;
-  position: relative;
+  position: sticky;
+  bottom: 0;
   z-index: 100;
+}
+
+.sticky-footer {
+  padding-block: 0.5rem;
+  border-top: 1px solid rgba(214, 194, 122, 0.25);
 }
