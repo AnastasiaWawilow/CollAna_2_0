@@ -55,6 +55,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @ViewChild('captureEl') captureEl!: ElementRef<HTMLDivElement>;
   @ViewChild('workspaceEl') workspaceEl!: ElementRef<HTMLDivElement>;
+  @ViewChild('scrollWrapper') scrollWrapper!: ElementRef<HTMLDivElement>;
 
   isLoading = false;
   items: CanvasItem[] = [];
@@ -114,6 +115,15 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.items.forEach(item => {
       if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
     });
+  }
+
+  private getAvailableCanvasWidth(): number {
+    const containerWidth =
+      this.scrollWrapper?.nativeElement?.clientWidth ??
+      this.captureEl?.nativeElement?.clientWidth ??
+      window.innerWidth;
+
+    return Math.max(MIN_WIDTH, Math.floor(containerWidth));
   }
 
   private fitImageSize(nw: number, nh: number, targetW: number): { w: number; h: number } {
@@ -404,8 +414,8 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     const img = new Image();
     img.onload = () => {
-      const targetW = item.width ?? Math.floor(window.innerWidth * 0.90);
-      const { w, h } = this.fitImageSize(img.naturalWidth, img.naturalHeight, targetW);
+      const targetWidth = item.width ?? this.getAvailableCanvasWidth();
+      const { w, h } = this.fitImageSize(img.naturalWidth, img.naturalHeight, targetWidth);
 
       canvas.width = w;
       canvas.height = h;
@@ -502,7 +512,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     const img = new Image();
     img.onload = () => {
-      const targetW = Math.floor(window.innerWidth * 0.90);
+      const targetW = this.getAvailableCanvasWidth();
       const { w, h } = this.fitImageSize(img.naturalWidth, img.naturalHeight, targetW);
       item.width = w;
 
@@ -581,7 +591,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   async renderPDFPage(item: CanvasItem, applyExistingEffects = true): Promise<void> {
     const page = await item.pdfDoc.getPage(item.currentPage);
     const baseViewport = page.getViewport({ scale: 1 });
-    const desiredWidth = Math.max(MIN_WIDTH, item.width ?? Math.floor(window.innerWidth * 0.90));
+    const desiredWidth = Math.max(MIN_WIDTH, item.width ?? this.getAvailableCanvasWidth());
     const rawScale = desiredWidth / baseViewport.width;
     const rawWidth = baseViewport.width * rawScale;
     const { w: safeWidth } = this.fitImageSize(baseViewport.width, baseViewport.height, rawWidth);
