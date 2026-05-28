@@ -35,6 +35,7 @@ export interface CanvasItem {
   tintStrength: number;
   pixelOpacity: number;
   effectsApplied: boolean;
+  effectsSupported: boolean;
 }
 
 const ALLOWED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'pdf']);
@@ -103,7 +104,6 @@ export class Collation implements AfterViewInit, OnDestroy {
     let w = Math.max(1, Math.floor(targetW));
     let h = Math.max(1, Math.round(nh * (w / nw)));
 
-    // Einzelne Dimensionen begrenzen
     if (w > this.MAX_CANVAS_DIM) {
       const f = this.MAX_CANVAS_DIM / w;
       w = Math.max(1, Math.floor(w * f));
@@ -115,7 +115,6 @@ export class Collation implements AfterViewInit, OnDestroy {
       h = Math.max(1, Math.floor(h * f));
     }
 
-    // Gesamtpixel begrenzen
     const pixels = w * h;
     if (pixels > this.MAX_CANVAS_PIXELS) {
       const f = Math.sqrt(this.MAX_CANVAS_PIXELS / pixels);
@@ -130,10 +129,6 @@ export class Collation implements AfterViewInit, OnDestroy {
     return w > 0 && h > 0 && w * h <= this.MAX_CANVAS_PIXELS;
   }
 
-  // ══════════════════════════════════════════════════════
-  //  GRAYSCALE
-  // ══════════════════════════════════════════════════════
-
   private toGrayscale(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const imageData = ctx.getImageData(0, 0, w, h);
     const data = imageData.data;
@@ -144,32 +139,32 @@ export class Collation implements AfterViewInit, OnDestroy {
     ctx.putImageData(imageData, 0, 0);
   }
 
-  // ══════════════════════════════════════════════════════
-  //  EFFECTS (Threshold + Tint + Opacity)
-  // ══════════════════════════════════════════════════════
-
   applyEffects(item: CanvasItem): void {
-    item.effectsApplied = true;
+    if (item.effectsSupported === false) {
+      console.warn('Effekte für dieses Element sind deaktiviert (zu große Dimensionen).');
+      return;
+    }
 
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) return;
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
 
     if (!item.originalImageData) {
+      if (!this.canReadImageData(canvas.width, canvas.height)) {
+        item.effectsSupported = false;
+        console.warn('Effekte deaktiviert, Canvas überschreitet Limits:', canvas.width, canvas.height);
+        return;
+      }
       item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
     }
 
     const src = item.originalImageData;
+    if (!src) return;
+
     const w = src.width;
     const h = src.height;
-
-    const offscreen = document.createElement('canvas');
-    offscreen.width = w;
-    offscreen.height = h;
-    const offCtx = offscreen.getContext('2d')!;
-    offCtx.putImageData(src, 0, 0);
-    const imageData = offCtx.getImageData(0, 0, w, h);
-    const data = imageData.data;
+    const working = new ImageData(new Uint8ClampedArray(src.data), w, h);
+    const data = working.data;
 
     const tr = parseInt(item.tintColor.slice(1, 3), 16);
     const tg = parseInt(item.tintColor.slice(3, 5), 16);
@@ -187,7 +182,6 @@ export class Collation implements AfterViewInit, OnDestroy {
 
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
 
-      // ── Alpha ──
       if (item.whiteThreshold === 0) {
         data[i + 3] = maxAlpha;
       } else if (lum >= cutoff + edge) {
@@ -199,7 +193,6 @@ export class Collation implements AfterViewInit, OnDestroy {
         data[i + 3] = maxAlpha;
       }
 
-      // ── Einfärben ──
       const effectiveT = cutoff > 0 ? cutoff : 255;
       const ratio = Math.min(1, Math.max(0, lum / effectiveT));
 
@@ -212,51 +205,45 @@ export class Collation implements AfterViewInit, OnDestroy {
       data[i + 2] = Math.round(baseB - (baseB - tb) * intensity);
     }
 
-    offCtx.putImageData(imageData, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(offscreen, 0, 0);
+    ctx.putImageData(working, 0, 0);
   }
 
   onThresholdChange(item: CanvasItem, value: string): void {
     item.whiteThreshold = Number(value);
     item.effectsApplied = true;
-    this.applyEffectsAndRefresh(item);
+    void this.applyEffectsAndRefresh(item);
   }
 
   onTintColorChange(item: CanvasItem, color: string): void {
     item.tintColor = color;
     item.effectsApplied = true;
-    this.applyEffectsAndRefresh(item);
+    void this.applyEffectsAndRefresh(item);
   }
 
   onTintStrengthChange(item: CanvasItem, value: string): void {
     item.tintStrength = Number(value);
     item.effectsApplied = true;
-    this.applyEffectsAndRefresh(item);
+    void this.applyEffectsAndRefresh(item);
   }
 
   onPixelOpacityChange(item: CanvasItem, value: string): void {
     item.pixelOpacity = Number(value);
     item.effectsApplied = true;
-    this.applyEffectsAndRefresh(item);
+    void this.applyEffectsAndRefresh(item);
   }
 
   private async applyEffectsAndRefresh(item: CanvasItem): Promise<void> {
-    // Aktuelle Seite sofort anwenden
-    this.applyEffects(item);
-
-    if (item.type !== 'pdf' || item.totalPages <= 1) return;
-
-    // Alle anderen Seiten im Hintergrund vorrendern
-    const currentPage = item.currentPage;
-    for (let p = 1; p <= item.totalPages; p++) {
-      if (p === currentPage) continue;
-      item.currentPage = p;
-      await this.renderPDFPage(item);
+    if (item.effectsSupported === false) {
+      console.warn('Effekte sind für dieses Element nicht verfügbar.');
+      return;
     }
-    // Zurück zur aktuellen Seite
-    item.currentPage = currentPage;
-    await this.renderPDFPage(item);
+
+    if (!item.originalImageData && item.type === 'pdf') {
+      await this.renderPDFPage(item, false);
+    }
+
+    this.applyEffects(item);
   }
 
   resetTransparency(item: CanvasItem): void {
@@ -264,7 +251,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     item.tintStrength = 0;
     item.pixelOpacity = 200;
     item.effectsApplied = false;
-    if (!item.originalImageData) return;
+    if (!item.originalImageData || item.effectsSupported === false) return;
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) return;
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
@@ -276,10 +263,6 @@ export class Collation implements AfterViewInit, OnDestroy {
     ), 0, 0);
     this.cdr.detectChanges();
   }
-
-  // ══════════════════════════════════════════════════════
-  //  DRAG
-  // ══════════════════════════════════════════════════════
 
   onDragStart(event: MouseEvent, item: CanvasItem): void {
     event.preventDefault();
@@ -358,7 +341,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
     if (this.resizingItem) {
       if (this.resizingItem.type === 'pdf') {
-        this.rerenderPDFToFit(this.resizingItem);
+        void this.rerenderPDFToFit(this.resizingItem);
       } else {
         this.rerenderImageToFit(this.resizingItem);
       }
@@ -387,38 +370,11 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (el) el.style.width = item.width + 'px';
   }
 
-  // ══════════════════════════════════════════════════════
-  //  RERENDER NACH RESIZE
-  // ══════════════════════════════════════════════════════
-
   private async rerenderPDFToFit(item: CanvasItem): Promise<void> {
-    item.originalImageData = undefined;
-    const page = await item.pdfDoc.getPage(item.currentPage);
-    const baseViewport = page.getViewport({ scale: 1 });
-    const targetWidth = item.width ?? Math.floor(window.innerWidth * 0.90);
-    const scale = targetWidth / baseViewport.width;
-    const viewport = page.getViewport({ scale });
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
-    if (!canvas) return;
-    canvas.width  = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport }).promise;
-    item.width = Math.ceil(viewport.width);
-    item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    if (item.effectsApplied) {
-      if (item.whiteThreshold > 0 || item.tintStrength > 0) {
-        this.toGrayscale(ctx, canvas.width, canvas.height);
-        item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      }
-      this.applyEffects(item);
-    }
-    this.cdr.detectChanges();
+    await this.renderPDFPage(item);
   }
 
   private rerenderImageToFit(item: CanvasItem): void {
-    item.originalImageData = undefined;
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas || !item.src) return;
 
@@ -435,8 +391,9 @@ export class Collation implements AfterViewInit, OnDestroy {
       ctx.drawImage(img, 0, 0, w, h);
 
       item.width = w;
+      item.effectsSupported = this.canReadImageData(w, h);
 
-      if (this.canReadImageData(w, h)) {
+      if (item.effectsSupported) {
         item.originalImageData = ctx.getImageData(0, 0, w, h);
       } else {
         item.originalImageData = undefined;
@@ -459,17 +416,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     img.src = item.src;
   }
 
-  // ══════════════════════════════════════════════════════
-  //  TINT HELPER
-  // ══════════════════════════════════════════════════════
-
   private getNextTintColor(): string {
     return this.TINT_COLORS[this.itemCounter % this.TINT_COLORS.length];
   }
-
-  // ══════════════════════════════════════════════════════
-  //  IMPORT
-  // ══════════════════════════════════════════════════════
 
   triggerImport(): void {
     document.getElementById('import-file-input')?.click();
@@ -518,6 +467,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       tintStrength: 0,
       pixelOpacity: 200,
       effectsApplied: false,
+      effectsSupported: true,
     };
 
     this.items.push(item);
@@ -540,7 +490,9 @@ export class Collation implements AfterViewInit, OnDestroy {
         ctx.clearRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
 
-        if (this.canReadImageData(w, h)) {
+        item.effectsSupported = this.canReadImageData(w, h);
+
+        if (item.effectsSupported) {
           item.originalImageData = ctx.getImageData(0, 0, w, h);
         } else {
           item.originalImageData = undefined;
@@ -578,6 +530,7 @@ export class Collation implements AfterViewInit, OnDestroy {
           tintStrength: 0,
           pixelOpacity: 200,
           effectsApplied: false,
+          effectsSupported: true,
         };
         this.items.push(item);
         this.setLoading(false);
@@ -595,13 +548,16 @@ export class Collation implements AfterViewInit, OnDestroy {
     reader.readAsArrayBuffer(file);
   }
 
-  async renderPDFPage(item: CanvasItem): Promise<void> {
-    item.originalImageData = undefined;
+  async renderPDFPage(item: CanvasItem, applyExistingEffects = true): Promise<void> {
     const page = await item.pdfDoc.getPage(item.currentPage);
     const baseViewport = page.getViewport({ scale: 1 });
-    const maxWidth = item.width ?? Math.floor(window.innerWidth * 0.90);
-    const scale = maxWidth / baseViewport.width;
-    const viewport = page.getViewport({ scale });
+    const desiredWidth = Math.max(MIN_WIDTH, item.width ?? Math.floor(window.innerWidth * 0.90));
+    const rawScale = desiredWidth / baseViewport.width;
+    const rawWidth = baseViewport.width * rawScale;
+    const { w: safeWidth } = this.fitImageSize(baseViewport.width, baseViewport.height, rawWidth);
+    const safeScale = safeWidth / baseViewport.width;
+    const viewport = page.getViewport({ scale: safeScale });
+
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) { console.warn('Canvas nicht gefunden:', item.canvasId); return; }
     canvas.width  = viewport.width;
@@ -609,15 +565,18 @@ export class Collation implements AfterViewInit, OnDestroy {
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvasContext: ctx, viewport }).promise;
-    item.width = Math.ceil(viewport.width);
-    item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
 
-    // Effekte nur anwenden wenn User sie bereits gesetzt hat
-    if (item.effectsApplied) {
-      if (item.whiteThreshold > 0 || item.tintStrength > 0) {
-        this.toGrayscale(ctx, canvas.width, canvas.height);
-        item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      }
+    item.width = Math.ceil(viewport.width);
+    item.effectsSupported = this.canReadImageData(canvas.width, canvas.height);
+
+    if (item.effectsSupported) {
+      item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    } else {
+      item.originalImageData = undefined;
+      console.warn('PDF-Seite zu groß für Effekte:', canvas.width, canvas.height);
+    }
+
+    if (applyExistingEffects && item.effectsApplied && item.effectsSupported) {
       this.applyEffects(item);
     }
 
@@ -633,21 +592,23 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   async prevPage(item: CanvasItem): Promise<void> {
-    if (item.currentPage > 1) { item.currentPage--; await this.renderPDFPage(item); }
+    if (item.currentPage > 1) {
+      item.currentPage--;
+      await this.renderPDFPage(item);
+    }
   }
 
   async nextPage(item: CanvasItem): Promise<void> {
-    if (item.currentPage < item.totalPages) { item.currentPage++; await this.renderPDFPage(item); }
+    if (item.currentPage < item.totalPages) {
+      item.currentPage++;
+      await this.renderPDFPage(item);
+    }
   }
 
   removeItem(item: CanvasItem): void {
     if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
     this.items = this.items.filter(i => i.id !== item.id);
   }
-
-  // ══════════════════════════════════════════════════════
-  //  EXPORT (Platzhalter)
-  // ══════════════════════════════════════════════════════
 
   exportAsImageProject(): void {}
   exportAsPDF(): void {}
