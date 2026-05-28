@@ -54,6 +54,7 @@ const MIN_WIDTH = 200;
 export class Collation implements AfterViewInit, OnDestroy {
 
   @ViewChild('captureEl') captureEl!: ElementRef<HTMLDivElement>;
+  @ViewChild('workspaceEl') workspaceEl!: ElementRef<HTMLDivElement>;
 
   isLoading = false;
   items: CanvasItem[] = [];
@@ -756,10 +757,12 @@ export class Collation implements AfterViewInit, OnDestroy {
   private updateLayerStageSize(): void {
     if (!this.captureEl) return;
     const capture = this.captureEl.nativeElement;
-    const width = capture.scrollWidth || capture.clientWidth;
-    const height = capture.scrollHeight || capture.clientHeight;
-    this.layerStageWidth = Math.max(240, Math.round(width / this.LAYER_SCALE));
-    this.layerStageHeight = Math.max(180, Math.round(height / this.LAYER_SCALE));
+    const captureWidth = capture.scrollWidth || capture.clientWidth;
+    const captureHeight = capture.scrollHeight || capture.clientHeight;
+    const workspaceHeight = this.workspaceEl?.nativeElement?.clientHeight ?? captureHeight;
+
+    this.layerStageWidth = Math.max(240, Math.round(captureWidth / this.LAYER_SCALE));
+    this.layerStageHeight = Math.max(240, Math.round(Math.max(captureHeight, workspaceHeight) / this.LAYER_SCALE));
   }
 
   private updateLayerPreviewFromCanvas(item: CanvasItem, source: HTMLCanvasElement): void {
