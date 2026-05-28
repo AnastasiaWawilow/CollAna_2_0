@@ -36,6 +36,9 @@ export interface CanvasItem {
   pixelOpacity: number;
   effectsApplied: boolean;
   effectsSupported: boolean;
+  previewWidth?: number;
+  previewHeight?: number;
+  previewDataUrl?: string;
 }
 
 const ALLOWED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'pdf']);
@@ -70,7 +73,15 @@ export class Collation implements AfterViewInit, OnDestroy {
   private layerDragStartY = 0;
   private layerItemStartPosX = 0;
   private layerItemStartPosY = 0;
-  private readonly LAYER_SCALE = 8;
+  readonly LAYER_SCALE = 8;
+
+  layerStageWidth = 480;
+  layerStageHeight = 320;
+  stackDragItem: CanvasItem | null = null;
+  stackDropPreviewId: string | null = null;
+  stackDropBefore = true;
+  private layerStageUpdateScheduled = false;
+  isUtilityPanelCollapsed = false;
 
   private readonly TINT_COLORS = [
     '#000000', // schwarz (Standard)
@@ -88,9 +99,13 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   ngAfterViewInit(): void {
     this.resizeObserver = new ResizeObserver(() => {
-      this.ngZone.run(() => this.cdr.detectChanges());
+      this.ngZone.run(() => {
+        this.updateLayerStageSize();
+        this.cdr.detectChanges();
+      });
     });
     this.resizeObserver.observe(this.captureEl.nativeElement);
+    this.scheduleLayerStageUpdate();
   }
 
   ngOnDestroy(): void {
@@ -207,6 +222,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     ctx.clearRect(0, 0, w, h);
     ctx.putImageData(working, 0, 0);
+    this.refreshLayerPreview(item);
   }
 
   onThresholdChange(item: CanvasItem, value: string): void {
@@ -261,6 +277,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       item.originalImageData.width,
       item.originalImageData.height
     ), 0, 0);
+    this.refreshLayerPreview(item);
     this.cdr.detectChanges();
   }
 
@@ -291,6 +308,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.items.splice(idx, 1);
       this.items.push(item);
       this.cdr.detectChanges();
+      this.scheduleLayerStageUpdate();
     }
   }
 
@@ -329,15 +347,16 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mouseup')
   onMouseUp(): void {
+    let updated = false;
     if (this.layerDraggingItem) {
       this.cdr.detectChanges();
       this.layerDraggingItem = null;
-      return;
+      updated = true;
     }
     if (this.draggingItem) {
       this.cdr.detectChanges();
       this.draggingItem = null;
-      return;
+      updated = true;
     }
     if (this.resizingItem) {
       if (this.resizingItem.type === 'pdf') {
@@ -346,6 +365,10 @@ export class Collation implements AfterViewInit, OnDestroy {
         this.rerenderImageToFit(this.resizingItem);
       }
       this.resizingItem = null;
+      updated = true;
+    }
+    if (updated) {
+      this.scheduleLayerStageUpdate();
     }
   }
 
@@ -410,6 +433,8 @@ export class Collation implements AfterViewInit, OnDestroy {
         this.applyEffects(item);
       }
 
+      this.updateLayerPreviewFromCanvas(item, canvas);
+      this.scheduleLayerStageUpdate();
       this.cdr.detectChanges();
     };
 
@@ -472,6 +497,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     this.items.push(item);
     this.cdr.detectChanges();
+    this.scheduleLayerStageUpdate();
 
     const img = new Image();
     img.onload = () => {
@@ -499,6 +525,8 @@ export class Collation implements AfterViewInit, OnDestroy {
           console.warn('ImageData übersprungen (zu groß):', w, h);
         }
 
+        this.updateLayerPreviewFromCanvas(item, canvas);
+        this.scheduleLayerStageUpdate();
         this.setLoading(false);
       }, 50);
     };
@@ -534,6 +562,7 @@ export class Collation implements AfterViewInit, OnDestroy {
         };
         this.items.push(item);
         this.setLoading(false);
+        this.scheduleLayerStageUpdate();
         this.cdr.detectChanges();
         setTimeout(() => this.renderPDFPage(item), 50);
       } catch (err) {
@@ -576,11 +605,15 @@ export class Collation implements AfterViewInit, OnDestroy {
       console.warn('PDF-Seite zu groß für Effekte:', canvas.width, canvas.height);
     }
 
+    this.updateLayerPreviewFromCanvas(item, canvas);
+
     if (applyExistingEffects && item.effectsApplied && item.effectsSupported) {
       this.applyEffects(item);
     }
 
+    this.refreshLayerPreview(item);
     this.cdr.detectChanges();
+    this.scheduleLayerStageUpdate();
   }
 
   async goToPage(item: CanvasItem, page: number | string): Promise<void> {
@@ -608,6 +641,147 @@ export class Collation implements AfterViewInit, OnDestroy {
   removeItem(item: CanvasItem): void {
     if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
     this.items = this.items.filter(i => i.id !== item.id);
+    this.scheduleLayerStageUpdate();
+  }
+
+  onStackDragStart(event: DragEvent, item: CanvasItem): void {
+    if (!event.dataTransfer) return;
+    event.stopPropagation();
+    this.stackDragItem = item;
+    this.stackDropPreviewId = null;
+    this.stackDropBefore = true;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', item.id);
+  }
+
+  onStackDragOver(event: DragEvent, target: CanvasItem): void {
+    if (!this.stackDragItem) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (this.stackDragItem === target) {
+      this.stackDropPreviewId = null;
+      return;
+    }
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const before = event.clientY < rect.top + rect.height / 2;
+    this.stackDropPreviewId = target.id;
+    this.stackDropBefore = before;
+  }
+
+  onStackDrop(event: DragEvent, target: CanvasItem | null): void {
+    if (!this.stackDragItem) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (target) {
+      this.reorderRelativeToTarget(this.stackDragItem, target, this.stackDropBefore);
+    } else {
+      this.insertItemAt(this.stackDragItem, this.items.length);
+    }
+    this.clearStackDragState();
+    this.cdr.detectChanges();
+  }
+
+  onStackContainerDragOver(event: DragEvent): void {
+    event.preventDefault();
+    this.stackDropPreviewId = null;
+  }
+
+  onStackContainerDrop(event: DragEvent): void {
+    this.onStackDrop(event, null);
+  }
+
+  onStackDragEnd(): void {
+    this.clearStackDragState();
+  }
+
+  private reorderRelativeToTarget(item: CanvasItem, target: CanvasItem, before: boolean): void {
+    const dragIndex = this.items.indexOf(item);
+    const targetIndex = this.items.indexOf(target);
+    if (dragIndex === -1 || targetIndex === -1) return;
+
+    const [element] = this.items.splice(dragIndex, 1);
+    if (!element) return;
+
+    let newIndex = targetIndex;
+    if (dragIndex < targetIndex) {
+      newIndex -= 1;
+    }
+    if (!before) {
+      newIndex += 1;
+    }
+    newIndex = Math.max(0, Math.min(newIndex, this.items.length));
+
+    this.items.splice(newIndex, 0, element);
+    this.scheduleLayerStageUpdate();
+  }
+
+  private insertItemAt(item: CanvasItem, targetIndex: number): void {
+    const currentIndex = this.items.indexOf(item);
+    if (currentIndex === -1) return;
+
+    const [element] = this.items.splice(currentIndex, 1);
+    if (!element) return;
+
+    let newIndex = Math.min(Math.max(targetIndex, 0), this.items.length);
+    if (currentIndex < targetIndex && targetIndex <= this.items.length) {
+      newIndex = Math.max(0, newIndex - 1);
+    }
+
+    this.items.splice(newIndex, 0, element);
+    this.scheduleLayerStageUpdate();
+  }
+
+  private clearStackDragState(): void {
+    this.stackDragItem = null;
+    this.stackDropPreviewId = null;
+    this.stackDropBefore = true;
+  }
+
+  toggleUtilityPanel(): void {
+    this.isUtilityPanelCollapsed = !this.isUtilityPanelCollapsed;
+    if (!this.isUtilityPanelCollapsed) {
+      setTimeout(() => this.scheduleLayerStageUpdate(), 150);
+    }
+  }
+
+  private scheduleLayerStageUpdate(): void {
+    if (this.layerStageUpdateScheduled) return;
+    this.layerStageUpdateScheduled = true;
+    setTimeout(() => {
+      this.layerStageUpdateScheduled = false;
+      this.updateLayerStageSize();
+    }, 60);
+  }
+
+  private updateLayerStageSize(): void {
+    if (!this.captureEl) return;
+    const capture = this.captureEl.nativeElement;
+    const width = capture.scrollWidth || capture.clientWidth;
+    const height = capture.scrollHeight || capture.clientHeight;
+    this.layerStageWidth = Math.max(240, Math.round(width / this.LAYER_SCALE));
+    this.layerStageHeight = Math.max(180, Math.round(height / this.LAYER_SCALE));
+  }
+
+  private updateLayerPreviewFromCanvas(item: CanvasItem, source: HTMLCanvasElement): void {
+    if (!source.width || !source.height || typeof document === 'undefined') return;
+    const previewWidth = Math.max(24, Math.round(source.width / this.LAYER_SCALE));
+    const previewHeight = Math.max(24, Math.round(source.height / this.LAYER_SCALE));
+    const previewCanvas = document.createElement('canvas');
+    previewCanvas.width = previewWidth;
+    previewCanvas.height = previewHeight;
+    const ctx = previewCanvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(source, 0, 0, previewWidth, previewHeight);
+    item.previewWidth = previewWidth;
+    item.previewHeight = previewHeight;
+    item.previewDataUrl = previewCanvas.toDataURL('image/png');
+  }
+
+  private refreshLayerPreview(item: CanvasItem): void {
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    if (canvas) {
+      this.updateLayerPreviewFromCanvas(item, canvas);
+    }
   }
 
   exportAsImageProject(): void {}
