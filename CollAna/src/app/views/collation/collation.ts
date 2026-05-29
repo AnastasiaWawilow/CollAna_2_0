@@ -39,7 +39,20 @@ export interface CanvasItem {
   previewWidth?: number;
   previewHeight?: number;
   previewDataUrl?: string;
+  zoom?: number;
+  height?: number;
+  panX?: number;
+  panY?: number;
 }
+
+type ViewportPanState = {
+  item: CanvasItem;
+  viewport: HTMLElement;
+  startX: number;
+  startY: number;
+  startPanX: number;
+  startPanY: number;
+};
 
 const ALLOWED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'pdf']);
 const MIN_WIDTH = 200;
@@ -56,6 +69,14 @@ export class Collation implements AfterViewInit, OnDestroy {
   @ViewChild('captureEl') captureEl!: ElementRef<HTMLDivElement>;
   @ViewChild('workspaceEl') workspaceEl!: ElementRef<HTMLDivElement>;
   @ViewChild('scrollWrapper') scrollWrapper!: ElementRef<HTMLDivElement>;
+
+  readonly MIN_ZOOM = 0.25;
+  readonly MAX_ZOOM = 4;
+  readonly ZOOM_BUTTON_STEP = 0.25;
+  readonly ZOOM_WHEEL_STEP = 0.1;
+  readonly ZOOM_SLIDER_STEP = 5;
+
+  viewportPanState: ViewportPanState | null = null;
 
   isLoading = false;
   items: CanvasItem[] = [];
@@ -299,12 +320,38 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   onDragStart(event: MouseEvent, item: CanvasItem): void {
     event.preventDefault();
-    this.draggingItem = item;
-    this.bringToFront(item);
-    const capture = this.captureEl.nativeElement;
-    const rect = capture.getBoundingClientRect();
-    this.dragOffsetX = event.clientX - rect.left - item.posX + capture.scrollLeft;
-    this.dragOffsetY = event.clientY - rect.top  - item.posY + capture.scrollTop;
+    this.beginItemDrag(event, item);
+  }
+
+  onViewportMouseDown(event: MouseEvent, item: CanvasItem): void {
+    if (event.button !== 0) return;
+    const viewport = event.currentTarget as HTMLElement;
+    if (!viewport) return;
+
+    if (!this.canPanWithinViewport(item, viewport)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.beginItemDrag(event, item);
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    this.viewportPanState = {
+      item,
+      viewport,
+      startX: event.clientX,
+      startY: event.clientY,
+      startPanX: item.panX ?? 0,
+      startPanY: item.panY ?? 0,
+    };
+  }
+
+  onContentDragStart(event: MouseEvent, item: CanvasItem): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.beginItemDrag(event, item);
   }
 
   onLayerDragStart(event: MouseEvent, item: CanvasItem): void {
@@ -330,6 +377,14 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mousemove', ['$event'])
   onMouseMove(event: MouseEvent): void {
+    if (this.viewportPanState) {
+      event.preventDefault();
+      const { viewport, item, startX, startY, startPanX, startPanY } = this.viewportPanState;
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      this.setItemPan(item, startPanX + dx, startPanY + dy, viewport);
+      return;
+    }
     if (this.layerDraggingItem) {
       this.ngZone.runOutsideAngular(() => {
         const dx = (event.clientX - this.layerDragStartX) * this.LAYER_SCALE;
@@ -367,6 +422,9 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mouseup')
   onMouseUp(): void {
+    if (this.viewportPanState) {
+      this.viewportPanState = null;
+    }
     let updated = false;
     if (this.layerDraggingItem) {
       this.cdr.detectChanges();
@@ -411,6 +469,15 @@ export class Collation implements AfterViewInit, OnDestroy {
   private applyWidth(item: CanvasItem): void {
     const el = document.getElementById('wrapper-' + item.id);
     if (el) el.style.width = item.width + 'px';
+  }
+
+  private beginItemDrag(event: MouseEvent, item: CanvasItem): void {
+    this.draggingItem = item;
+    this.bringToFront(item);
+    const capture = this.captureEl.nativeElement;
+    const rect = capture.getBoundingClientRect();
+    this.dragOffsetX = event.clientX - rect.left - item.posX + capture.scrollLeft;
+    this.dragOffsetY = event.clientY - rect.top  - item.posY + capture.scrollTop;
   }
 
   private async rerenderPDFToFit(item: CanvasItem): Promise<void> {
@@ -514,6 +581,9 @@ export class Collation implements AfterViewInit, OnDestroy {
       pixelOpacity: 200,
       effectsApplied: false,
       effectsSupported: true,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
     };
 
     this.items.push(item);
@@ -532,6 +602,9 @@ export class Collation implements AfterViewInit, OnDestroy {
 
         canvas.width = w;
         canvas.height = h;
+        item.width = w;
+        item.height = h;
+        this.resetItemPan(item);
 
         const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
         ctx.clearRect(0, 0, w, h);
@@ -580,6 +653,9 @@ export class Collation implements AfterViewInit, OnDestroy {
           pixelOpacity: 200,
           effectsApplied: false,
           effectsSupported: true,
+          zoom: 1,
+          panX: 0,
+          panY: 0,
         };
         this.items.push(item);
         this.setLoading(false);
@@ -614,13 +690,18 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) { console.warn('Canvas nicht gefunden:', item.canvasId); return; }
-    canvas.width  = viewport.width;
-    canvas.height = viewport.height;
+    const outputWidth = Math.ceil(viewport.width);
+    const outputHeight = Math.ceil(viewport.height);
+
+    canvas.width  = outputWidth;
+    canvas.height = outputHeight;
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvasContext: ctx, viewport }).promise;
 
-    item.width = Math.ceil(viewport.width);
+    item.width = outputWidth;
+    item.height = outputHeight;
+    this.resetItemPan(item);
     item.effectsSupported = this.canReadImageData(canvas.width, canvas.height);
 
     if (item.effectsSupported) {
@@ -809,6 +890,124 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (canvas) {
       this.updateLayerPreviewFromCanvas(item, canvas);
     }
+  }
+
+  private clampZoom(value: number): number {
+    const numeric = Number.isFinite(value) ? value : 1;
+    return Math.min(this.MAX_ZOOM, Math.max(this.MIN_ZOOM, numeric));
+  }
+
+  getZoomScale(item: CanvasItem): number {
+    if (typeof item.zoom !== 'number' || Number.isNaN(item.zoom)) {
+      item.zoom = 1;
+    }
+    return item.zoom;
+  }
+
+  private setZoom(item: CanvasItem, zoom: number): void {
+    const next = Number(this.clampZoom(zoom).toFixed(2));
+    if (item.zoom === next) {
+      this.clampPanToBounds(item);
+      return;
+    }
+    item.zoom = next;
+    this.clampPanToBounds(item);
+  }
+
+  getZoomTransform(item: CanvasItem): string {
+    const scale = this.getZoomScale(item);
+    const panX = item.panX ?? 0;
+    const panY = item.panY ?? 0;
+    return `translate(${panX}px, ${panY}px) scale(${scale})`;
+  }
+
+  getZoomSliderValue(item: CanvasItem): number {
+    return Math.round(this.getZoomScale(item) * 100);
+  }
+
+  getZoomLabel(item: CanvasItem): string {
+    return `${this.getZoomSliderValue(item)}%`;
+  }
+
+  onZoomSliderChange(item: CanvasItem, value: string): void {
+    this.setZoom(item, Number(value) / 100);
+  }
+
+  stepZoom(item: CanvasItem, direction: 'in' | 'out'): void {
+    const delta = direction === 'in' ? this.ZOOM_BUTTON_STEP : -this.ZOOM_BUTTON_STEP;
+    this.setZoom(item, this.getZoomScale(item) + delta);
+  }
+
+  onZoomWheel(event: WheelEvent, item: CanvasItem): void {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    const delta = event.deltaY < 0 ? this.ZOOM_WHEEL_STEP : -this.ZOOM_WHEEL_STEP;
+    this.setZoom(item, this.getZoomScale(item) + delta);
+  }
+
+  private getViewportEl(item: CanvasItem): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
+    return document.getElementById('viewport-' + item.id) as HTMLElement | null;
+  }
+
+  private canPanWithinViewport(item: CanvasItem, viewport: HTMLElement): boolean {
+    const zoom = this.getZoomScale(item);
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    if (!canvas || !canvas.width || !canvas.height) {
+      return zoom > 1;
+    }
+    const scaledWidth = canvas.width * zoom;
+    const scaledHeight = canvas.height * zoom;
+    return scaledWidth > viewport.clientWidth + 0.5 || scaledHeight > viewport.clientHeight + 0.5;
+  }
+
+  private setItemPan(item: CanvasItem, panX: number, panY: number, viewport?: HTMLElement): void {
+    const { x, y } = this.constrainPan(item, panX, panY, viewport);
+    item.panX = x;
+    item.panY = y;
+  }
+
+  private clampPanToBounds(item: CanvasItem, viewport?: HTMLElement): void {
+    const currentX = item.panX ?? 0;
+    const currentY = item.panY ?? 0;
+    const { x, y } = this.constrainPan(item, currentX, currentY, viewport);
+    item.panX = x;
+    item.panY = y;
+  }
+
+  private constrainPan(
+    item: CanvasItem,
+    panX: number,
+    panY: number,
+    viewport?: HTMLElement
+  ): { x: number; y: number } {
+    const viewportEl = viewport ?? this.getViewportEl(item);
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    if (!viewportEl || !canvas) {
+      return { x: 0, y: 0 };
+    }
+
+    const zoom = this.getZoomScale(item);
+    const baseWidth = canvas.width || item.width || viewportEl.clientWidth;
+    const baseHeight = canvas.height || item.height || viewportEl.clientHeight;
+    const scaledWidth = baseWidth * zoom;
+    const scaledHeight = baseHeight * zoom;
+    const viewportWidth = viewportEl.clientWidth;
+    const viewportHeight = viewportEl.clientHeight;
+
+    const minX = Math.min(0, viewportWidth - scaledWidth);
+    const minY = Math.min(0, viewportHeight - scaledHeight);
+
+    return {
+      x: Math.min(0, Math.max(minX, panX)),
+      y: Math.min(0, Math.max(minY, panY)),
+    };
+  }
+
+  private resetItemPan(item: CanvasItem): void {
+    item.panX = 0;
+    item.panY = 0;
+    this.clampPanToBounds(item);
   }
 
   exportAsImageProject(): void {}

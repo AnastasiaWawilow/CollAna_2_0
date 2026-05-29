@@ -314,18 +314,98 @@
 /* ===== CANVAS ===== */
 .item-canvas {
   display: block;
-  width: 100%;
+  width: auto;
   height: auto;
+  max-width: none;
+  max-height: none;
   pointer-events: none;
+  user-select: none;
   background: transparent !important;
-  mix-blend-mode: multiply;   /* ← helle Pixel verschwinden optisch */
+  mix-blend-mode: normal;
+  transform-origin: top left;
+  transition: transform 0.12s ease-out;
+}
+
+.zoom-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #ffffff;
+  border-radius: 4px;
+  padding: 0 8px;
+  height: 26px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.zoom-slider {
+  width: 90px;
+  accent-color: #222;
+  cursor: pointer;
+}
+
+.zoom-value {
+  font-size: 11px;
+  font-weight: 600;
+  color: #222;
+  min-width: 40px;
+  text-align: right;
+}
+
+.zoom-btn {
+  background: transparent;
+  border: none;
+  color: #222;
+  width: 20px;
+  height: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+.zoom-btn:hover {
+  color: #000;
 }
 
 .canvas-item-content {
   width: 100%;
-  display: block;
+  display: flex;
   background: transparent !important;
   overflow: visible !important;
+  align-items: flex-start;
+}
+
+.canvas-zoom-viewport {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.canvas-zoom-viewport.is-pannable {
+  cursor: grab;
+}
+
+.canvas-zoom-viewport.is-panning {
+  cursor: grabbing;
+}
+
+.canvas-zoom-viewport::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.canvas-zoom-viewport::-webkit-scrollbar-track {
+  background: rgba(255, 253, 245, 0.7);
+  border-radius: 10px;
+}
+
+.canvas-zoom-viewport::-webkit-scrollbar-thumb {
+  background: rgba(214, 194, 122, 0.5);
+  border-radius: 10px;
 }
 
 .canvas-item-wrapper {

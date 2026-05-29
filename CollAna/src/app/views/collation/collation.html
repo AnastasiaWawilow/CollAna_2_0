@@ -118,12 +118,55 @@
                   <button class="threshold-reset" (click)="resetTransparency(item)" title="Zurücksetzen">↺</button>
                 </div>
 
+                <div class="zoom-control" (mousedown)="$event.stopPropagation()">
+                  <button
+                    type="button"
+                    class="zoom-btn"
+                    (click)="stepZoom(item, 'out')"
+                    aria-label="Zoom verkleinern"
+                  >&minus;</button>
+                  <input
+                    type="range"
+                    class="zoom-slider"
+                    [min]="MIN_ZOOM * 100"
+                    [max]="MAX_ZOOM * 100"
+                    [step]="ZOOM_SLIDER_STEP"
+                    [value]="getZoomSliderValue(item)"
+                    (input)="onZoomSliderChange(item, $any($event.target).value)"
+                    aria-label="Zoomfaktor"
+                  />
+                  <span class="zoom-value">{{ getZoomLabel(item) }}</span>
+                  <button
+                    type="button"
+                    class="zoom-btn"
+                    (click)="stepZoom(item, 'in')"
+                    aria-label="Zoom vergrößern"
+                  >+</button>
+                </div>
+
                 <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Entfernen">&times;</button>
               </div>
 
               <!-- Canvas (für Bild UND PDF) -->
               <div class="canvas-item-content">
-                <canvas [id]="item.canvasId" class="item-canvas"></canvas>
+                <div
+                  class="canvas-zoom-viewport"
+                  [id]="'viewport-' + item.id"
+                  tabindex="0"
+                  (mousedown)="onViewportMouseDown($event, item)"
+                  (wheel)="onZoomWheel($event, item)"
+                  [class.is-pannable]="getZoomScale(item) > 1"
+                  [class.is-panning]="viewportPanState?.item?.id === item.id"
+                  [attr.aria-label]="'Zoombereich für ' + item.fileName"
+                >
+                  <canvas
+                    [id]="item.canvasId"
+                    class="item-canvas"
+                    [style.width.px]="item.width ?? null"
+                    [style.height.px]="item.height ?? null"
+                    [style.transform]="getZoomTransform(item)"
+                  ></canvas>
+                </div>
               </div>
 
               <!-- Resize-Handle -->
