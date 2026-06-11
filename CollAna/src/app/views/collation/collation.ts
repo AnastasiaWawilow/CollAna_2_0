@@ -117,7 +117,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   stackDropPreviewId: string | null = null;
   stackDropBefore = true;
   private layerStageUpdateScheduled = false;
-  isUtilityPanelCollapsed = false;
+  isUtilityPanelCollapsed = true;
 
   private readonly TINT_COLORS = [
     '#000000',
@@ -132,6 +132,8 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly MAX_CANVAS_DIM = 8192;
   private readonly CANVAS_SIDE_PADDING = 32;
   private readonly VIEWPORT_MARGIN = 80;
+  private readonly EFFECTS_DEBOUNCE_MS = 80;
+  private readonly effectsDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone) {}
 
@@ -161,6 +163,8 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.resizeObserver?.disconnect();
+    this.effectsDebounceTimers.forEach(timer => clearTimeout(timer));
+    this.effectsDebounceTimers.clear();
     this.items.forEach(item => {
       if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
     });
@@ -373,32 +377,52 @@ export class Collation implements AfterViewInit, OnDestroy {
   onThresholdChange(item: CanvasItem, value: string): void {
     item.whiteThreshold = Number(value);
     item.effectsApplied = true;
-    void this.applyEffectsAndRefresh(item);
+    this.scheduleEffectsAndRefresh(item);
   }
 
   onTintColorChange(item: CanvasItem, color: string): void {
     item.tintColor = color;
     item.effectsApplied = true;
-    void this.applyEffectsAndRefresh(item);
+    this.scheduleEffectsAndRefresh(item);
   }
 
   onTintStrengthChange(item: CanvasItem, value: string): void {
     item.tintStrength = Number(value);
     item.effectsApplied = true;
-    void this.applyEffectsAndRefresh(item);
+    this.scheduleEffectsAndRefresh(item);
   }
 
   onPixelOpacityChange(item: CanvasItem, value: string): void {
     item.pixelOpacity = Number(value);
     item.effectsApplied = true;
-    void this.applyEffectsAndRefresh(item);
+    this.scheduleEffectsAndRefresh(item);
   }
 
   setEffectMode(item: CanvasItem, mode: string): void {
     const normalized: 'classic' | 'scanRobust' = mode === 'classic' ? 'classic' : 'scanRobust';
     item.effectMode = normalized;
     item.effectsApplied = true;
-    void this.applyEffectsAndRefresh(item);
+    this.scheduleEffectsAndRefresh(item, true);
+  }
+
+  private scheduleEffectsAndRefresh(item: CanvasItem, immediate = false): void {
+    const existing = this.effectsDebounceTimers.get(item.id);
+    if (existing) {
+      clearTimeout(existing);
+      this.effectsDebounceTimers.delete(item.id);
+    }
+
+    if (immediate) {
+      void this.applyEffectsAndRefresh(item);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      this.effectsDebounceTimers.delete(item.id);
+      void this.applyEffectsAndRefresh(item);
+    }, this.EFFECTS_DEBOUNCE_MS);
+
+    this.effectsDebounceTimers.set(item.id, timer);
   }
 
   private async applyEffectsAndRefresh(item: CanvasItem): Promise<void> {
@@ -881,6 +905,11 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   removeItem(item: CanvasItem): void {
+    const timer = this.effectsDebounceTimers.get(item.id);
+    if (timer) {
+      clearTimeout(timer);
+      this.effectsDebounceTimers.delete(item.id);
+    }
     if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
     this.items = this.items.filter(i => i.id !== item.id);
     if (this.activeItemId === item.id) {

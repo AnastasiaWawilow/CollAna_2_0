@@ -679,17 +679,19 @@
   height: 100%;
   border-left: 1px solid rgba(214, 194, 122, 0.25);
   background: rgba(12, 12, 12, 0.7);
-  padding: 16px 16px 16px 32px;
+  padding: 16px 44px 16px 16px;
   box-sizing: border-box;
   transition: flex-basis 0.25s ease, max-width 0.25s ease, padding 0.25s ease, border-color 0.25s;
-  overflow: visible;
+  overflow: hidden;
 }
 
 .utility-drawer.is-collapsed {
-  flex-basis: 0;
-  max-width: 0;
-  padding: 16px 0;
-  border-color: transparent;
+  flex: 0 0 40px;
+  max-width: 40px;
+  min-width: 40px;
+  padding: 0;
+  border-left: 1px solid rgba(214, 194, 122, 0.25);
+  background: rgba(12, 12, 12, 0.7);
 }
 
 .utility-content {
@@ -707,20 +709,23 @@
 
 .utility-toggle {
   position: absolute;
-  left: -40px;
+  right: 4px;
   top: 18px;
   width: 32px;
   height: 64px;
   border: 1px solid rgba(214, 194, 122, 0.4);
-  border-right: none;
-  border-radius: 16px 0 0 16px;
+  border-radius: 10px;
   background: #2a2a2a;
   color: rgba(214, 194, 122, 0.9);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 5;
+  z-index: 6;
+}
+
+.utility-drawer.is-collapsed .utility-toggle {
+  left: 4px;
 }
 
 .utility-toggle i {

@@ -100,7 +100,7 @@
                         type="color"
                         class="tint-color-picker"
                         [value]="item.tintColor"
-                        (input)="onTintColorChange(item, $any($event.target).value)"
+                        (change)="onTintColorChange(item, $any($event.target).value)"
                         title="Choose color"
                       />
                       <select
@@ -109,8 +109,8 @@
                         (change)="setEffectMode(item, $any($event.target).value)"
                         title="Effect mode"
                       >
-                        <option value="scanRobust">Old scans (robust)</option>
-                        <option value="classic">Standard (clean sources)</option>
+                        <option value="scanRobust">Old scans</option>
+                        <option value="classic">Standard</option>
                       </select>
                     </div>
 
