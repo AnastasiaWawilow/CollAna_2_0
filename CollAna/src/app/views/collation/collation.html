@@ -139,9 +139,10 @@
                     aria-label="Zoomfaktor"
                   />
                   <input
-                    type="text"
+                    type="number"
                     class="zoom-input"
-                    [value]="getZoomInputValue(item) + '%'"
+                    [value]="getZoomInputValue(item)"
+                    step="5"
                     (change)="onZoomInputChange(item, $any($event.target).value)"
                     (mousedown)="$event.stopPropagation()"
                     aria-label="Zoom in Prozent"

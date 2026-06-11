@@ -75,6 +75,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   readonly MAX_ZOOM = 4;
   readonly ZOOM_BUTTON_STEP = 0.05;
   readonly ZOOM_WHEEL_STEP = 0.05;
+  readonly ZOOM_SPIN_STEP = 0.05;
   readonly ZOOM_SLIDER_STEP = 1;
   readonly PURE_WHITE_THRESHOLD = 245;
   readonly SATURATION_BOOST = 1.25;
@@ -993,8 +994,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   onZoomInputChange(item: CanvasItem, value: string): void {
-    const cleaned = value.replace('%', '').trim();
-    const numeric = Number(cleaned);
+    const numeric = Number(value);
     if (!Number.isFinite(numeric)) return;
     this.setZoom(item, numeric / 100);
   }
