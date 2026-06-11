@@ -43,6 +43,7 @@ export interface CanvasItem {
   height?: number;
   panX?: number;
   panY?: number;
+  isActive?: boolean;
 }
 
 type ViewportPanState = {
@@ -89,6 +90,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   isLoading = false;
   items: CanvasItem[] = [];
+  activeItemId: string | null = null;
   private itemCounter = 0;
   private resizeObserver?: ResizeObserver;
 
@@ -130,6 +132,19 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly VIEWPORT_MARGIN = 80;
 
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone) {}
+
+  private setActiveItem(item: CanvasItem | null): void {
+    this.activeItemId = item?.id ?? null;
+    this.items.forEach(current => {
+      current.isActive = current.id === this.activeItemId;
+    });
+  }
+
+  private syncActiveFlags(): void {
+    this.items.forEach(current => {
+      current.isActive = current.id === this.activeItemId;
+    });
+  }
 
   ngAfterViewInit(): void {
     this.resizeObserver = new ResizeObserver(() => {
@@ -339,6 +354,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   onDragStart(event: MouseEvent, item: CanvasItem): void {
     event.preventDefault();
+    this.setActiveItem(item);
     this.beginItemDrag(event, item);
   }
 
@@ -349,6 +365,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     event.preventDefault();
     event.stopPropagation();
+    this.setActiveItem(item);
 
     this.viewportPanState = {
       item,
@@ -379,6 +396,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   onLayerDragStart(event: MouseEvent, item: CanvasItem): void {
     event.preventDefault();
     event.stopPropagation();
+    this.setActiveItem(item);
     this.layerDraggingItem = item;
     this.layerDragStartX = event.clientX;
     this.layerDragStartY = event.clientY;
@@ -388,10 +406,12 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   bringToFront(item: CanvasItem): void {
+    this.setActiveItem(item);
     const idx = this.items.indexOf(item);
     if (idx !== -1 && idx !== this.items.length - 1) {
       this.items.splice(idx, 1);
       this.items.push(item);
+      this.syncActiveFlags();
       this.cdr.detectChanges();
       this.scheduleLayerStageUpdate();
     }
@@ -606,9 +626,11 @@ export class Collation implements AfterViewInit, OnDestroy {
       zoom: 1,
       panX: 0,
       panY: 0,
+      isActive: false,
     };
 
     this.items.push(item);
+    this.setActiveItem(item);
     this.cdr.detectChanges();
     this.scheduleLayerStageUpdate();
 
@@ -678,8 +700,10 @@ export class Collation implements AfterViewInit, OnDestroy {
           zoom: 1,
           panX: 0,
           panY: 0,
+          isActive: false,
         };
         this.items.push(item);
+        this.setActiveItem(item);
         this.setLoading(false);
         this.scheduleLayerStageUpdate();
         this.cdr.detectChanges();
@@ -769,12 +793,19 @@ export class Collation implements AfterViewInit, OnDestroy {
   removeItem(item: CanvasItem): void {
     if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
     this.items = this.items.filter(i => i.id !== item.id);
+    if (this.activeItemId === item.id) {
+      const fallback = this.items.length > 0 ? this.items[this.items.length - 1] : null;
+      this.setActiveItem(fallback ?? null);
+    } else {
+      this.syncActiveFlags();
+    }
     this.scheduleLayerStageUpdate();
   }
 
   onStackDragStart(event: DragEvent, item: CanvasItem): void {
     if (!event.dataTransfer) return;
     event.stopPropagation();
+    this.setActiveItem(item);
     this.stackDragItem = item;
     this.stackDropPreviewId = null;
     this.stackDropBefore = true;

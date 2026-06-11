@@ -69,7 +69,9 @@
               [style.left.px]="item.posX"
               [style.top.px]="item.posY"
               [style.width.px]="item.width ?? 600"
-              [style.border-color]="item.tintColor"
+              [style.--item-tint]="item.tintColor"
+              [class.is-active]="item.isActive"
+              (mousedown)="bringToFront(item)"
             >
 
               <!-- Toolbar -->
