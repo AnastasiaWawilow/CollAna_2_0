@@ -138,7 +138,14 @@
                     (input)="onZoomSliderChange(item, $any($event.target).value)"
                     aria-label="Zoomfaktor"
                   />
-                  <span class="zoom-value">{{ getZoomLabel(item) }}</span>
+                  <input
+                    type="text"
+                    class="zoom-input"
+                    [value]="getZoomInputValue(item) + '%'"
+                    (change)="onZoomInputChange(item, $any($event.target).value)"
+                    (mousedown)="$event.stopPropagation()"
+                    aria-label="Zoom in Prozent"
+                  />
                   <button
                     type="button"
                     class="zoom-btn"

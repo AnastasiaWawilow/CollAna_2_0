@@ -73,9 +73,9 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   readonly MIN_ZOOM = 0.25;
   readonly MAX_ZOOM = 4;
-  readonly ZOOM_BUTTON_STEP = 0.25;
-  readonly ZOOM_WHEEL_STEP = 0.1;
-  readonly ZOOM_SLIDER_STEP = 5;
+  readonly ZOOM_BUTTON_STEP = 0.05;
+  readonly ZOOM_WHEEL_STEP = 0.05;
+  readonly ZOOM_SLIDER_STEP = 1;
   readonly PURE_WHITE_THRESHOLD = 245;
   readonly SATURATION_BOOST = 1.25;
   readonly GAMMA_EXPONENT = 0.75;
@@ -947,7 +947,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   private clampZoom(value: number): number {
     const numeric = Number.isFinite(value) ? value : 1;
-    return Math.min(this.MAX_ZOOM, Math.max(this.MIN_ZOOM, numeric));
+    return numeric <= 0 ? 0.01 : numeric;
   }
 
   getZoomScale(item: CanvasItem): number {
@@ -964,30 +964,13 @@ export class Collation implements AfterViewInit, OnDestroy {
       return;
     }
 
-    const viewport = this.getViewportEl(item);
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-
-    if (!viewport || !canvas) {
-      item.zoom = next;
-      this.clampPanToBounds(item);
-      return;
-    }
-
-    const prevZoom = this.getZoomScale(item);
-    const prevPanX = item.panX ?? 0;
-    const prevPanY = item.panY ?? 0;
-
-    const anchorX = viewport.clientWidth / 2;
-    const anchorY = viewport.clientHeight / 2;
-
-    const contentX = (anchorX - prevPanX) / prevZoom;
-    const contentY = (anchorY - prevPanY) / prevZoom;
-
     item.zoom = next;
-    item.panX = anchorX - contentX * next;
-    item.panY = anchorY - contentY * next;
 
-    this.clampPanToBounds(item, viewport);
+    // Position exakt beibehalten (kein Re-Ankern auf Viewport-Mitte)
+    item.panX = item.panX ?? 0;
+    item.panY = item.panY ?? 0;
+
+    this.clampPanToBounds(item);
   }
 
   getZoomTransform(item: CanvasItem): string {
@@ -1003,6 +986,17 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   getZoomLabel(item: CanvasItem): string {
     return `${this.getZoomSliderValue(item)}%`;
+  }
+
+  getZoomInputValue(item: CanvasItem): number {
+    return this.getZoomSliderValue(item);
+  }
+
+  onZoomInputChange(item: CanvasItem, value: string): void {
+    const cleaned = value.replace('%', '').trim();
+    const numeric = Number(cleaned);
+    if (!Number.isFinite(numeric)) return;
+    this.setZoom(item, numeric / 100);
   }
 
   onZoomSliderChange(item: CanvasItem, value: string): void {
