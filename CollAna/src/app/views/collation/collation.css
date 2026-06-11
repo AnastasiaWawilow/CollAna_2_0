@@ -179,6 +179,21 @@
   box-sizing: border-box;
 }
 
+.effect-mode-select {
+  height: 20px;
+  border: none;
+  background: transparent;
+  color: #222;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 2px;
+  min-width: 94px;
+}
+
+.effect-mode-select:focus {
+  outline: none;
+}
+
 .threshold-icon {
   color: #444;
   font-size: 12px;
@@ -373,15 +388,15 @@
   color: #000;
 }
 
-.zoom-number-wrap {
-  display: inline-flex;
-  align-items: stretch;
-  height: 22px;
-  border: 1px solid rgba(214, 194, 122, 0.3);
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  overflow: hidden;
+
+.zoom-spin {
+  width: 14px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid rgba(214, 194, 122, 0.25);
+  background: rgba(214, 194, 122, 0.06);
 }
+
 
 .zoom-input {
   width: 56px;
@@ -412,20 +427,11 @@
   background: rgba(214, 194, 122, 0.06);
 }
 
-.zoom-spin-btn {
-  flex: 1 1 50%;
-  border: none;
-  background: transparent;
-  color: rgba(214, 194, 122, 0.9);
-  font-size: 8px;
-  line-height: 1;
-  padding: 0;
-  cursor: pointer;
-}
 
 .zoom-spin-btn:hover {
   background: rgba(214, 194, 122, 0.16);
 }
+
 
 .zoom-spin-btn:active {
   background: rgba(214, 194, 122, 0.22);

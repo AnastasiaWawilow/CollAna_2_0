@@ -47,7 +47,7 @@
 
   </div>
 
-  <!-- ===== HAUPTINHALT ===== -->
+  <!-- ===== MAIN CONTENT ===== -->
   <div class="main-content">
 
     <input
@@ -94,71 +94,80 @@
                   </div>
                 }
 
-                <div class="tint-bar" (mousedown)="$event.stopPropagation()">
-                  <i class="fa fa-palette threshold-icon" title="Farbe"></i>
-                  <input
-                    type="color"
-                    class="tint-color-picker"
-                    [value]="item.tintColor"
-                    (input)="onTintColorChange(item, $any($event.target).value)"
-                    title="Farbe wählen"
-                  />
-                </div>
+                    <div class="tint-bar" (mousedown)="$event.stopPropagation()">
+                      <i class="fa fa-palette threshold-icon" title="Color"></i>
+                      <input
+                        type="color"
+                        class="tint-color-picker"
+                        [value]="item.tintColor"
+                        (input)="onTintColorChange(item, $any($event.target).value)"
+                        title="Choose color"
+                      />
+                      <select
+                        class="effect-mode-select"
+                        [value]="item.effectMode ?? 'scanRobust'"
+                        (change)="setEffectMode(item, $any($event.target).value)"
+                        title="Effect mode"
+                      >
+                        <option value="scanRobust">Old scans (robust)</option>
+                        <option value="classic">Standard (clean sources)</option>
+                      </select>
+                    </div>
 
-                <div class="threshold-bar" (mousedown)="$event.stopPropagation()">
-                  <i class="fa fa-eye-slash threshold-icon" title="Hintergrund-Transparenz"></i>
-                  <input
-                    type="range"
-                    class="threshold-slider"
-                    min="0"
-                    max="100"
-                    step="5"
-                    [value]="item.whiteThreshold"
-                    (input)="onThresholdChange(item, $any($event.target).value)"
-                    title="Transparenz: {{ item.whiteThreshold }}"
-                  />
-                  <span class="threshold-value">{{ item.whiteThreshold }}</span>
-                  <button class="threshold-reset" (click)="resetTransparency(item)" title="Zurücksetzen">↺</button>
-                </div>
+                    <div class="threshold-bar" (mousedown)="$event.stopPropagation()">
+                      <i class="fa fa-eye-slash threshold-icon" title="Background transparency"></i>
+                      <input
+                        type="range"
+                        class="threshold-slider"
+                        min="0"
+                        max="100"
+                        step="5"
+                        [value]="item.whiteThreshold"
+                        (input)="onThresholdChange(item, $any($event.target).value)"
+                        title="Transparency: {{ item.whiteThreshold }}"
+                      />
+                      <span class="threshold-value">{{ item.whiteThreshold }}</span>
+                      <button class="threshold-reset" (click)="resetTransparency(item)" title="Reset">↺</button>
+                    </div>
 
-                <div class="zoom-control" (mousedown)="$event.stopPropagation()">
-                  <button
-                    type="button"
-                    class="zoom-btn"
-                    (click)="stepZoom(item, 'out')"
-                    aria-label="Zoom verkleinern"
-                  >&minus;</button>
-                  <input
-                    type="range"
-                    class="zoom-slider"
-                    [min]="MIN_ZOOM * 100"
-                    [max]="MAX_ZOOM * 100"
-                    [step]="ZOOM_SLIDER_STEP"
-                    [value]="getZoomSliderValue(item)"
-                    (input)="onZoomSliderChange(item, $any($event.target).value)"
-                    aria-label="Zoomfaktor"
-                  />
-                  <input
-                    type="number"
-                    class="zoom-input"
-                    [value]="getZoomInputValue(item)"
-                    step="5"
-                    (change)="onZoomInputChange(item, $any($event.target).value)"
-                    (mousedown)="$event.stopPropagation()"
-                    aria-label="Zoom in Prozent"
-                  />
-                  <button
-                    type="button"
-                    class="zoom-btn"
-                    (click)="stepZoom(item, 'in')"
-                    aria-label="Zoom vergrößern"
-                  >+</button>
-                </div>
+                    <div class="zoom-control" (mousedown)="$event.stopPropagation()">
+                      <button
+                        type="button"
+                        class="zoom-btn"
+                        (click)="stepZoom(item, 'out')"
+                        aria-label="Zoom out"
+                      >&minus;</button>
+                      <input
+                        type="range"
+                        class="zoom-slider"
+                        [min]="MIN_ZOOM * 100"
+                        [max]="MAX_ZOOM * 100"
+                        [step]="ZOOM_SLIDER_STEP"
+                        [value]="getZoomSliderValue(item)"
+                        (input)="onZoomSliderChange(item, $any($event.target).value)"
+                        aria-label="Zoom factor"
+                      />
+                      <input
+                        type="number"
+                        class="zoom-input"
+                        [value]="getZoomInputValue(item)"
+                        step="5"
+                        (change)="onZoomInputChange(item, $any($event.target).value)"
+                        (mousedown)="$event.stopPropagation()"
+                        aria-label="Zoom in percent"
+                      />
+                      <button
+                        type="button"
+                        class="zoom-btn"
+                        (click)="stepZoom(item, 'in')"
+                        aria-label="Zoom in"
+                      >+</button>
+                    </div>
 
-                <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Entfernen">&times;</button>
+                <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Remove">&times;</button>
               </div>
 
-              <!-- Canvas (für Bild UND PDF) -->
+              <!-- Canvas (for image and PDF) -->
               <div class="canvas-item-content">
                 <div
                   class="canvas-viewport"
@@ -174,7 +183,7 @@
                 </div>
               </div>
 
-              <!-- Resize-Handle -->
+              <!-- Resize handle -->
               <div class="resize-handle" (mousedown)="onResizeStart($event, item)"></div>
 
             </div>
@@ -189,7 +198,7 @@
         class="utility-toggle"
         (click)="toggleUtilityPanel()"
         [attr.aria-expanded]="!isUtilityPanelCollapsed"
-        [attr.aria-label]="isUtilityPanelCollapsed ? 'Werkzeuge anzeigen' : 'Werkzeuge ausblenden'"
+        [attr.aria-label]="isUtilityPanelCollapsed ? 'Show tools' : 'Hide tools'"
       >
         <i
           class="fa"
@@ -203,7 +212,7 @@
           <section class="utility-card mini-map-card">
             <div class="utility-card-header">
               <i class="fa fa-map"></i>
-              <span>Miniatur-Positionierung</span>
+              <span>Mini map positioning</span>
             </div>
 
             <div class="layer-map-stage">
@@ -236,12 +245,12 @@
 
             <div class="layer-map-hint">
               <i class="fa fa-arrows-alt"></i>
-              <span>Miniaturen ziehen, um die Originale deckungsgleich zu verschieben.</span>
+              <span>Drag thumbnails to move original layers into alignment.</span>
             </div>
 
             <div class="stack-controls-header">
               <i class="fa fa-layer-group"></i>
-              <span>Ebenen & Reihenfolge</span>
+              <span>Layers & order</span>
             </div>
 
             <div
@@ -252,7 +261,7 @@
               @if (items.length === 0) {
                 <div class="stack-list-empty">
                   <i class="fa fa-hand-pointer"></i>
-                  <span>Importiere Dateien, um Ebenen zu verwalten.</span>
+                  <span>Import files to manage layers.</span>
                 </div>
               } @else {
                 @for (item of items; track item.id; let idx = $index) {
@@ -278,7 +287,7 @@
                       type="button"
                       class="stack-list-item-focus"
                       (click)="bringToFront(item); $event.stopPropagation()"
-                      title="Layer nach oben holen"
+                      title="Bring layer to front"
                     >
                       <i class="fa fa-arrow-up"></i>
                     </button>

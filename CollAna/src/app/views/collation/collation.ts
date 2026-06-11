@@ -44,6 +44,7 @@ export interface CanvasItem {
   panX?: number;
   panY?: number;
   isActive?: boolean;
+  effectMode?: 'classic' | 'scanRobust';
 }
 
 type ViewportPanState = {
@@ -317,6 +318,13 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   onPixelOpacityChange(item: CanvasItem, value: string): void {
     item.pixelOpacity = Number(value);
+    item.effectsApplied = true;
+    void this.applyEffectsAndRefresh(item);
+  }
+
+  setEffectMode(item: CanvasItem, mode: string): void {
+    const normalized: 'classic' | 'scanRobust' = mode === 'classic' ? 'classic' : 'scanRobust';
+    item.effectMode = normalized;
     item.effectsApplied = true;
     void this.applyEffectsAndRefresh(item);
   }
@@ -628,6 +636,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       panX: 0,
       panY: 0,
       isActive: false,
+      effectMode: 'scanRobust',
     };
 
     this.items.push(item);
@@ -702,6 +711,7 @@ export class Collation implements AfterViewInit, OnDestroy {
           panX: 0,
           panY: 0,
           isActive: false,
+          effectMode: 'scanRobust',
         };
         this.items.push(item);
         this.setActiveItem(item);
