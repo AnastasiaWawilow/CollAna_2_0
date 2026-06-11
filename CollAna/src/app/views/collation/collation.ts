@@ -207,6 +207,42 @@ export class Collation implements AfterViewInit, OnDestroy {
     return w > 0 && h > 0 && w * h <= this.MAX_CANVAS_PIXELS;
   }
 
+  private detectRecommendedEffectMode(imageData: ImageData): 'classic' | 'scanRobust' {
+    const data = imageData.data;
+    const total = data.length / 4;
+    if (total === 0) return 'classic';
+
+    let bright = 0;
+    let dark = 0;
+    let lowSaturation = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = max === 0 ? 0 : (max - min) / max;
+
+      if (lum >= 225) bright++;
+      if (lum <= 95) dark++;
+      if (sat < 0.18) lowSaturation++;
+    }
+
+    const brightRatio = bright / total;
+    const darkRatio = dark / total;
+    const lowSatRatio = lowSaturation / total;
+
+    const looksLikeOldScan =
+      brightRatio > 0.45 &&
+      darkRatio > 0.04 &&
+      lowSatRatio > 0.55;
+
+    return looksLikeOldScan ? 'scanRobust' : 'classic';
+  }
+
   private toGrayscale(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const imageData = ctx.getImageData(0, 0, w, h);
     const data = imageData.data;
@@ -252,6 +288,25 @@ export class Collation implements AfterViewInit, OnDestroy {
     const cutoff = 255 - item.whiteThreshold;
     const edge = 20;
     const maxAlpha = item.pixelOpacity;
+    const mode: 'classic' | 'scanRobust' = item.effectMode ?? 'scanRobust';
+
+    // Robust-Vorstufe für alte Scans: Schärfen + Farbrauschen beruhigen + Tonwert stabilisieren
+    if (mode === 'scanRobust') {
+      const sharpened = this.applySharpen(data, w, h);
+      data.set(sharpened);
+
+      for (let i = 0; i < data.length; i += 4) {
+        const boosted = this.boostSaturation(data[i], data[i + 1], data[i + 2], this.SATURATION_BOOST);
+        const rGamma = Math.pow(boosted[0] / 255, this.GAMMA_EXPONENT) * 255;
+        const gGamma = Math.pow(boosted[1] / 255, this.GAMMA_EXPONENT) * 255;
+        const bGamma = Math.pow(boosted[2] / 255, this.GAMMA_EXPONENT) * 255;
+
+        const contrast = 1 + this.CONTRAST_LIFT;
+        data[i] = this.applyContrast(rGamma, contrast);
+        data[i + 1] = this.applyContrast(gGamma, contrast);
+        data[i + 2] = this.applyContrast(bGamma, contrast);
+      }
+    }
 
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i];
@@ -272,13 +327,30 @@ export class Collation implements AfterViewInit, OnDestroy {
 
       if (item.whiteThreshold === 0) {
         data[i + 3] = maxAlpha;
-      } else if (lum >= cutoff + edge) {
-        data[i + 3] = 0;
-        continue;
-      } else if (lum > cutoff - edge) {
-        data[i + 3] = Math.round(((cutoff + edge - lum) / (2 * edge)) * maxAlpha);
+      } else if (mode === 'scanRobust') {
+        // Für alte Scans: weicher Übergang + leichte Restdeckung gegen "Lochfraß"
+        const robustEdge = 32;
+        const paperLift = 10;
+        const robustCutoff = Math.max(0, cutoff - paperLift);
+
+        if (lum >= robustCutoff + robustEdge) {
+          data[i + 3] = 0;
+          continue;
+        } else if (lum > robustCutoff - robustEdge) {
+          const alpha = ((robustCutoff + robustEdge - lum) / (2 * robustEdge)) * maxAlpha;
+          data[i + 3] = Math.max(8, Math.round(alpha));
+        } else {
+          data[i + 3] = maxAlpha;
+        }
       } else {
-        data[i + 3] = maxAlpha;
+        if (lum >= cutoff + edge) {
+          data[i + 3] = 0;
+          continue;
+        } else if (lum > cutoff - edge) {
+          data[i + 3] = Math.round(((cutoff + edge - lum) / (2 * edge)) * maxAlpha);
+        } else {
+          data[i + 3] = maxAlpha;
+        }
       }
 
       const effectiveT = cutoff > 0 ? cutoff : 255;
@@ -557,6 +629,9 @@ export class Collation implements AfterViewInit, OnDestroy {
 
       if (item.effectsSupported) {
         item.originalImageData = ctx.getImageData(0, 0, w, h);
+        if (!item.effectsApplied) {
+          item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
+        }
       } else {
         item.originalImageData = undefined;
         console.warn('ImageData übersprungen (zu groß):', w, h);
@@ -668,6 +743,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
         if (item.effectsSupported) {
           item.originalImageData = ctx.getImageData(0, 0, w, h);
+          item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
         } else {
           item.originalImageData = undefined;
           console.warn('ImageData übersprungen (zu groß):', w, h);
@@ -763,6 +839,9 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     if (item.effectsSupported) {
       item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      if (!item.effectsApplied) {
+        item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
+      }
     } else {
       item.originalImageData = undefined;
       console.warn('PDF-Seite zu groß für Effekte:', canvas.width, canvas.height);
