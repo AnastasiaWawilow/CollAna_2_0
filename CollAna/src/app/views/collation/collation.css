@@ -375,6 +375,17 @@
   align-items: flex-start;
 }
 
+.canvas-viewport {
+  position: relative;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+}
+
+.canvas-viewport:active {
+  cursor: grabbing;
+}
+
 .canvas-zoom-viewport {
   position: relative;
   width: 100%;

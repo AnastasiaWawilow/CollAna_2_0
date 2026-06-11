@@ -150,21 +150,15 @@
               <!-- Canvas (für Bild UND PDF) -->
               <div class="canvas-item-content">
                 <div
-                  class="canvas-zoom-viewport"
+                  class="canvas-viewport"
                   [id]="'viewport-' + item.id"
-                  tabindex="0"
                   (mousedown)="onViewportMouseDown($event, item)"
                   (wheel)="onZoomWheel($event, item)"
-                  [class.is-pannable]="getZoomScale(item) > 1"
-                  [class.is-panning]="viewportPanState?.item?.id === item.id"
-                  [attr.aria-label]="'Zoombereich für ' + item.fileName"
                 >
                   <canvas
                     [id]="item.canvasId"
-                    class="item-canvas"
-                    [style.width.px]="item.width ?? null"
-                    [style.height.px]="item.height ?? null"
                     [style.transform]="getZoomTransform(item)"
+                    style="transform-origin: top left;"
                   ></canvas>
                 </div>
               </div>

@@ -75,6 +75,15 @@ export class Collation implements AfterViewInit, OnDestroy {
   readonly ZOOM_BUTTON_STEP = 0.25;
   readonly ZOOM_WHEEL_STEP = 0.1;
   readonly ZOOM_SLIDER_STEP = 5;
+  readonly PURE_WHITE_THRESHOLD = 245;
+  readonly SATURATION_BOOST = 1.25;
+  readonly GAMMA_EXPONENT = 0.75;
+  readonly CONTRAST_LIFT = 0.15;
+  readonly SHARPEN_KERNEL = [
+    0, -1,  0,
+    -1,  5, -1,
+    0, -1,  0,
+  ];
 
   viewportPanState: ViewportPanState | null = null;
 
@@ -107,7 +116,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   isUtilityPanelCollapsed = false;
 
   private readonly TINT_COLORS = [
-    '#000000', // schwarz (Standard)
+    '#000000',
     '#e63946',
     '#5d73e5',
     '#457b9d',
@@ -115,8 +124,8 @@ export class Collation implements AfterViewInit, OnDestroy {
     '#2a9d8f',
   ];
 
-  private readonly MAX_CANVAS_PIXELS = 16_000_000; // ~64MB pro RGBA-Bitmap
-  private readonly MAX_CANVAS_DIM = 8192;          // Browser-/GPU-freundlich
+  private readonly MAX_CANVAS_PIXELS = 16_000_000;
+  private readonly MAX_CANVAS_DIM = 8192;
   private readonly CANVAS_SIDE_PADDING = 32;
   private readonly VIEWPORT_MARGIN = 80;
 
@@ -234,6 +243,16 @@ export class Collation implements AfterViewInit, OnDestroy {
 
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
 
+      const isWhiteLike =
+        r >= this.PURE_WHITE_THRESHOLD &&
+        g >= this.PURE_WHITE_THRESHOLD &&
+        b >= this.PURE_WHITE_THRESHOLD;
+
+      if (isWhiteLike) {
+        data[i + 3] = 0;
+        continue;
+      }
+
       if (item.whiteThreshold === 0) {
         data[i + 3] = maxAlpha;
       } else if (lum >= cutoff + edge) {
@@ -252,7 +271,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       const baseG = tg + (255 - tg) * ratio;
       const baseB = tb + (255 - tb) * ratio;
 
-      data[i]     = Math.round(baseR - (baseR - tr) * intensity);
+      data[i] = Math.round(baseR - (baseR - tr) * intensity);
       data[i + 1] = Math.round(baseG - (baseG - tg) * intensity);
       data[i + 2] = Math.round(baseB - (baseB - tb) * intensity);
     }
@@ -328,15 +347,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     const viewport = event.currentTarget as HTMLElement;
     if (!viewport) return;
 
-    if (!this.canPanWithinViewport(item, viewport)) {
-      event.preventDefault();
-      event.stopPropagation();
-      this.beginItemDrag(event, item);
-      return;
-    }
-
     event.preventDefault();
     event.stopPropagation();
+
     this.viewportPanState = {
       item,
       viewport,
@@ -351,7 +364,16 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    this.beginItemDrag(event, item);
+
+    const viewport = this.getViewportEl(item);
+    this.viewportPanState = {
+      item,
+      viewport: viewport ?? (event.currentTarget as HTMLElement),
+      startX: event.clientX,
+      startY: event.clientY,
+      startPanX: item.panX ?? 0,
+      startPanY: item.panY ?? 0,
+    };
   }
 
   onLayerDragStart(event: MouseEvent, item: CanvasItem): void {
@@ -910,8 +932,31 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.clampPanToBounds(item);
       return;
     }
+
+    const viewport = this.getViewportEl(item);
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+
+    if (!viewport || !canvas) {
+      item.zoom = next;
+      this.clampPanToBounds(item);
+      return;
+    }
+
+    const prevZoom = this.getZoomScale(item);
+    const prevPanX = item.panX ?? 0;
+    const prevPanY = item.panY ?? 0;
+
+    const anchorX = viewport.clientWidth / 2;
+    const anchorY = viewport.clientHeight / 2;
+
+    const contentX = (anchorX - prevPanX) / prevZoom;
+    const contentY = (anchorY - prevPanY) / prevZoom;
+
     item.zoom = next;
-    this.clampPanToBounds(item);
+    item.panX = anchorX - contentX * next;
+    item.panY = anchorY - contentY * next;
+
+    this.clampPanToBounds(item, viewport);
   }
 
   getZoomTransform(item: CanvasItem): string {
@@ -968,11 +1013,9 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   private clampPanToBounds(item: CanvasItem, viewport?: HTMLElement): void {
-    const currentX = item.panX ?? 0;
-    const currentY = item.panY ?? 0;
-    const { x, y } = this.constrainPan(item, currentX, currentY, viewport);
-    item.panX = x;
-    item.panY = y;
+    // absichtlich ohne Begrenzung
+    item.panX = item.panX ?? 0;
+    item.panY = item.panY ?? 0;
   }
 
   private constrainPan(
@@ -981,36 +1024,126 @@ export class Collation implements AfterViewInit, OnDestroy {
     panY: number,
     viewport?: HTMLElement
   ): { x: number; y: number } {
-    const viewportEl = viewport ?? this.getViewportEl(item);
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-    if (!viewportEl || !canvas) {
-      return { x: 0, y: 0 };
-    }
-
-    const zoom = this.getZoomScale(item);
-    const baseWidth = canvas.width || item.width || viewportEl.clientWidth;
-    const baseHeight = canvas.height || item.height || viewportEl.clientHeight;
-    const scaledWidth = baseWidth * zoom;
-    const scaledHeight = baseHeight * zoom;
-    const viewportWidth = viewportEl.clientWidth;
-    const viewportHeight = viewportEl.clientHeight;
-
-    const minX = Math.min(0, viewportWidth - scaledWidth);
-    const minY = Math.min(0, viewportHeight - scaledHeight);
-
-    return {
-      x: Math.min(0, Math.max(minX, panX)),
-      y: Math.min(0, Math.max(minY, panY)),
-    };
+    return { x: panX, y: panY };
   }
 
   private resetItemPan(item: CanvasItem): void {
-    item.panX = 0;
-    item.panY = 0;
-    this.clampPanToBounds(item);
+    const viewport = this.getViewportEl(item);
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+
+    if (!viewport || !canvas) {
+      item.panX = 0;
+      item.panY = 0;
+      return;
+    }
+
+    const zoom = this.getZoomScale(item);
+    const scaledWidth = (canvas.width || item.width || viewport.clientWidth) * zoom;
+    const scaledHeight = (canvas.height || item.height || viewport.clientHeight) * zoom;
+
+    // Inhalt bei Start zentrieren (wenn kleiner als Viewport), sonst bei 0 lassen
+    item.panX = scaledWidth < viewport.clientWidth
+      ? Math.round((viewport.clientWidth - scaledWidth) / 2)
+      : 0;
+    item.panY = scaledHeight < viewport.clientHeight
+      ? Math.round((viewport.clientHeight - scaledHeight) / 2)
+      : 0;
+
+    this.clampPanToBounds(item, viewport);
   }
 
   exportAsImageProject(): void {}
   exportAsPDF(): void {}
   exportAsSingleImage(): void {}
+
+  private applySharpen(source: Uint8ClampedArray, width: number, height: number): Uint8ClampedArray {
+    const result = new Uint8ClampedArray(source);
+    const kernel = this.SHARPEN_KERNEL;
+    const stride = width * 4;
+
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const idx = y * stride + x * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          let acc = 0;
+          let k = 0;
+          for (let ky = -1; ky <= 1; ky++) {
+            for (let kx = -1; kx <= 1; kx++) {
+              const neighborIdx = idx + ky * stride + kx * 4 + channel;
+              acc += source[neighborIdx] * kernel[k++];
+            }
+          }
+          result[idx + channel] = Math.max(0, Math.min(255, acc));
+        }
+        result[idx + 3] = source[idx + 3];
+      }
+    }
+
+    return result;
+  }
+
+  private boostSaturation(r: number, g: number, b: number, factor: number): [number, number, number] {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    let h = 0;
+    let s = 0;
+    const l = (max + min) / 2;
+
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      switch (max) {
+        case rn:
+          h = (gn - bn) / d + (gn < bn ? 6 : 0);
+          break;
+        case gn:
+          h = (bn - rn) / d + 2;
+          break;
+        default:
+          h = (rn - gn) / d + 4;
+          break;
+      }
+      h /= 6;
+    }
+
+    s = Math.min(1, s * factor);
+
+    let rOut: number;
+    let gOut: number;
+    let bOut: number;
+
+    if (s === 0) {
+      rOut = gOut = bOut = l;
+    } else {
+      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+      const p = 2 * l - q;
+      rOut = this.hue2rgb(p, q, h + 1 / 3);
+      gOut = this.hue2rgb(p, q, h);
+      bOut = this.hue2rgb(p, q, h - 1 / 3);
+    }
+
+    return [
+      Math.round(rOut * 255),
+      Math.round(gOut * 255),
+      Math.round(bOut * 255),
+    ];
+  }
+
+  private hue2rgb(p: number, q: number, t: number): number {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  }
+
+  private applyContrast(value: number, contrast: number): number {
+    const normalized = value / 255 - 0.5;
+    return Math.max(0, Math.min(255, Math.round((normalized * contrast + 0.5) * 255)));
+  }
 }
