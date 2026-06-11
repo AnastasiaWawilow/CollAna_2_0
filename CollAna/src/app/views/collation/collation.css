@@ -113,8 +113,9 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0 0.6rem;
-  height: 42px;
+  padding: 0.35rem 0.6rem;
+  min-height: 42px;
+  height: auto;
   background: #2a2a2a;
   border: 1px solid rgba(214, 194, 122, 0.25);
   border-radius: 6px;
@@ -122,6 +123,8 @@
   flex-shrink: 0;
   box-sizing: border-box;
   margin-bottom: 0;
+  flex-wrap: wrap;
+  overflow: hidden;
 }
 
 .canvas-item-toolbar:active {
@@ -137,6 +140,8 @@
   text-overflow: ellipsis;
   max-width: 180px;
   flex-shrink: 1;
+  min-width: 0;
+  flex: 1 1 180px;
 }
 
 /* ===== TOOLBAR-DIVIDER ===== */
@@ -246,6 +251,7 @@
   border-radius: 4px;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
   flex-shrink: 0;
+  flex: 0 0 auto;
 }
 
 .btn-remove:hover {
@@ -367,6 +373,29 @@
   color: #000;
 }
 
+.pdf-controls,
+.tint-bar,
+.threshold-bar,
+.zoom-control {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.threshold-bar,
+.zoom-control {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 26px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.threshold-slider,
+.zoom-slider {
+  width: min(90px, 22vw);
+  min-width: 56px;
+}
+
 .canvas-item-content {
   width: 100%;
   display: flex;
@@ -422,7 +451,8 @@
 .canvas-item-wrapper {
   position: absolute;
   background: transparent !important;
-  border: none !important;
+  border: 2px solid rgba(214, 194, 122, 0.45);
+  border-radius: 8px;
   box-shadow: none !important;
   overflow: visible !important;
   min-width: 200px;
@@ -608,6 +638,37 @@
 @media (max-width: 1200px) {
   .collation-utility-panel {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1200px) {
+  .canvas-item-toolbar {
+    gap: 0.35rem;
+  }
+
+  .item-title {
+    flex-basis: 140px;
+    max-width: 100%;
+  }
+
+  .pdf-controls {
+    order: 2;
+  }
+
+  .tint-bar {
+    order: 3;
+  }
+
+  .threshold-bar {
+    order: 4;
+  }
+
+  .zoom-control {
+    order: 5;
+  }
+
+  .btn-remove {
+    order: 6;
   }
 }
 
@@ -847,6 +908,30 @@
   gap: 8px;
   font-size: 0.8rem;
   color: rgba(214, 194, 122, 0.55);
+}
+
+@media (max-width: 768px) {
+  .canvas-item-toolbar {
+    padding: 0.3rem 0.45rem;
+    gap: 0.3rem;
+  }
+
+  .item-title {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+
+  .pdf-controls,
+  .tint-bar,
+  .threshold-bar,
+  .zoom-control {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .btn-remove {
+    margin-left: 0;
+  }
 }
 
 @media (max-width: 768px) {
