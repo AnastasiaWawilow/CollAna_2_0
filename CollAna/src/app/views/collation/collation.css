@@ -100,7 +100,7 @@
 /* ===== CANVAS-DIV ===== */
 .canvas_div {
   position: relative;
-  background: transparent !important;
+  background: #ffffff;
   min-height: 600px;
   width: fit-content;
   min-width: 100%;
@@ -475,6 +475,7 @@
   overflow: hidden;
   cursor: grab;
   user-select: none;
+  mix-blend-mode: multiply;
 }
 
 .canvas-viewport:active {

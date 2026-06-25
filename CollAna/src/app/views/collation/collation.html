@@ -151,7 +151,7 @@
                         type="number"
                         class="zoom-input"
                         [value]="getZoomInputValue(item)"
-                        step="5"
+                        [step]="ZOOM_SPIN_STEP * 100"
                         (change)="onZoomInputChange(item, $any($event.target).value)"
                         (mousedown)="$event.stopPropagation()"
                         aria-label="Zoom in percent"

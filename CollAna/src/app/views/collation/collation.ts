@@ -74,9 +74,9 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   readonly MIN_ZOOM = 0.25;
   readonly MAX_ZOOM = 4;
-  readonly ZOOM_BUTTON_STEP = 0.05;
-  readonly ZOOM_WHEEL_STEP = 0.05;
-  readonly ZOOM_SPIN_STEP = 0.05;
+  readonly ZOOM_BUTTON_STEP = 0.01;
+  readonly ZOOM_WHEEL_STEP = 0.02;
+  readonly ZOOM_SPIN_STEP = 0.01;
   readonly ZOOM_SLIDER_STEP = 1;
   readonly PURE_WHITE_THRESHOLD = 245;
   readonly SATURATION_BOOST = 1.25;
@@ -86,6 +86,12 @@ export class Collation implements AfterViewInit, OnDestroy {
     0, -1,  0,
     -1,  5, -1,
     0, -1,  0,
+  ];
+
+  readonly SCAN_ROBUST_SHARPEN_KERNEL = [
+    0,   -1.5,  0,
+    -1.5,  7,  -1.5,
+    0,   -1.5,  0,
   ];
 
   viewportPanState: ViewportPanState | null = null;
@@ -247,6 +253,28 @@ export class Collation implements AfterViewInit, OnDestroy {
     return looksLikeOldScan ? 'scanRobust' : 'classic';
   }
 
+  private estimateBackgroundThreshold(imageData: ImageData): number {
+    const data = imageData.data;
+    const n = data.length / 4;
+    const hist = new Uint32Array(256);
+
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+      hist[lum]++;
+    }
+
+    // Walk from bright end: find luminance below which 50% of pixels fall (= ink/background boundary)
+    let cumulative = 0;
+    for (let l = 255; l >= 0; l--) {
+      cumulative += hist[l];
+      if (cumulative / n >= 0.50) {
+        const safeL = Math.max(90, l - 15);
+        return Math.min(70, Math.max(15, 255 - safeL));
+      }
+    }
+    return 35;
+  }
+
   private toGrayscale(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const imageData = ctx.getImageData(0, 0, w, h);
     const data = imageData.data;
@@ -294,9 +322,10 @@ export class Collation implements AfterViewInit, OnDestroy {
     const maxAlpha = item.pixelOpacity;
     const mode: 'classic' | 'scanRobust' = item.effectMode ?? 'scanRobust';
 
-    // Robust-Vorstufe für alte Scans: Schärfen + Farbrauschen beruhigen + Tonwert stabilisieren
     if (mode === 'scanRobust') {
-      const sharpened = this.applySharpen(data, w, h);
+      // Mild blur first to suppress paper grain, then stronger sharpen to enhance text edges
+      const blurred = this.applyBoxBlur(data, w, h);
+      const sharpened = this.applySharpen(blurred, w, h, this.SCAN_ROBUST_SHARPEN_KERNEL);
       data.set(sharpened);
 
       for (let i = 0; i < data.length; i += 4) {
@@ -332,8 +361,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       if (item.whiteThreshold === 0) {
         data[i + 3] = maxAlpha;
       } else if (mode === 'scanRobust') {
-        // Für alte Scans: weicher Übergang + leichte Restdeckung gegen "Lochfraß"
-        const robustEdge = 32;
+        const robustEdge = 14;
         const paperLift = 10;
         const robustCutoff = Math.max(0, cutoff - paperLift);
 
@@ -342,7 +370,7 @@ export class Collation implements AfterViewInit, OnDestroy {
           continue;
         } else if (lum > robustCutoff - robustEdge) {
           const alpha = ((robustCutoff + robustEdge - lum) / (2 * robustEdge)) * maxAlpha;
-          data[i + 3] = Math.max(8, Math.round(alpha));
+          data[i + 3] = Math.max(0, Math.round(alpha));
         } else {
           data[i + 3] = maxAlpha;
         }
@@ -358,15 +386,25 @@ export class Collation implements AfterViewInit, OnDestroy {
       }
 
       const effectiveT = cutoff > 0 ? cutoff : 255;
-      const ratio = Math.min(1, Math.max(0, lum / effectiveT));
 
-      const baseR = tr + (255 - tr) * ratio;
-      const baseG = tg + (255 - tg) * ratio;
-      const baseB = tb + (255 - tb) * ratio;
-
-      data[i] = Math.round(baseR - (baseR - tr) * intensity);
-      data[i + 1] = Math.round(baseG - (baseG - tg) * intensity);
-      data[i + 2] = Math.round(baseB - (baseB - tb) * intensity);
+      if (item.whiteThreshold > 0) {
+        // Comparison mode: pure tint color, ink darkness modulates alpha
+        // tintStrength=0 → thin strokes semi-transparent, tintStrength=100 → all ink fully opaque
+        const inkDepth = Math.max(0, Math.min(1, 1 - lum / effectiveT));
+        data[i] = tr;
+        data[i + 1] = tg;
+        data[i + 2] = tb;
+        data[i + 3] = Math.round(data[i + 3] * ((1 - intensity) * (0.15 + 0.85 * inkDepth) + intensity));
+      } else {
+        // Preview mode (no threshold): luminance gradient from tint to white
+        const ratio = Math.min(1, Math.max(0, lum / effectiveT));
+        const baseR = tr + (255 - tr) * ratio;
+        const baseG = tg + (255 - tg) * ratio;
+        const baseB = tb + (255 - tb) * ratio;
+        data[i] = Math.round(baseR - (baseR - tr) * intensity);
+        data[i + 1] = Math.round(baseG - (baseG - tg) * intensity);
+        data[i + 2] = Math.round(baseB - (baseB - tb) * intensity);
+      }
     }
 
     ctx.clearRect(0, 0, w, h);
@@ -768,6 +806,11 @@ export class Collation implements AfterViewInit, OnDestroy {
         if (item.effectsSupported) {
           item.originalImageData = ctx.getImageData(0, 0, w, h);
           item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
+          if (item.effectMode === 'scanRobust') {
+            item.whiteThreshold = this.estimateBackgroundThreshold(item.originalImageData);
+            item.effectsApplied = true;
+            this.applyEffects(item);
+          }
         } else {
           item.originalImageData = undefined;
           console.warn('ImageData übersprungen (zu groß):', w, h);
@@ -865,6 +908,10 @@ export class Collation implements AfterViewInit, OnDestroy {
       item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       if (!item.effectsApplied) {
         item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
+        if (item.effectMode === 'scanRobust') {
+          item.whiteThreshold = this.estimateBackgroundThreshold(item.originalImageData);
+          item.effectsApplied = true;
+        }
       }
     } else {
       item.originalImageData = undefined;
@@ -1199,9 +1246,9 @@ export class Collation implements AfterViewInit, OnDestroy {
   exportAsPDF(): void {}
   exportAsSingleImage(): void {}
 
-  private applySharpen(source: Uint8ClampedArray, width: number, height: number): Uint8ClampedArray {
+  private applySharpen(source: Uint8ClampedArray, width: number, height: number, kernelOverride?: number[]): Uint8ClampedArray {
     const result = new Uint8ClampedArray(source);
-    const kernel = this.SHARPEN_KERNEL;
+    const kernel = kernelOverride ?? this.SHARPEN_KERNEL;
     const stride = width * 4;
 
     for (let y = 1; y < height - 1; y++) {
@@ -1209,14 +1256,37 @@ export class Collation implements AfterViewInit, OnDestroy {
         const idx = y * stride + x * 4;
         for (let channel = 0; channel < 3; channel++) {
           let acc = 0;
-          let k = 0;
+          let ki = 0;
           for (let ky = -1; ky <= 1; ky++) {
             for (let kx = -1; kx <= 1; kx++) {
               const neighborIdx = idx + ky * stride + kx * 4 + channel;
-              acc += source[neighborIdx] * kernel[k++];
+              acc += source[neighborIdx] * kernel[ki++];
             }
           }
           result[idx + channel] = Math.max(0, Math.min(255, acc));
+        }
+        result[idx + 3] = source[idx + 3];
+      }
+    }
+
+    return result;
+  }
+
+  private applyBoxBlur(source: Uint8ClampedArray, width: number, height: number): Uint8ClampedArray {
+    const result = new Uint8ClampedArray(source);
+    const stride = width * 4;
+
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const idx = y * stride + x * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          let sum = 0;
+          for (let ky = -1; ky <= 1; ky++) {
+            for (let kx = -1; kx <= 1; kx++) {
+              sum += source[idx + ky * stride + kx * 4 + channel];
+            }
+          }
+          result[idx + channel] = Math.round(sum / 9);
         }
         result[idx + 3] = source[idx + 3];
       }
