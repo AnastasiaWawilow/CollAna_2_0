@@ -56,6 +56,39 @@
   color: rgba(214, 194, 122, 1);
 }
 
+.pdf-controls button.pdf-sync-btn {
+  height: 26px;
+  padding: 0 0.65rem;
+  box-sizing: border-box;
+  font-size: 0.9rem;
+  outline: none;
+  display: inline-flex;
+  align-items: center;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+  border: 1px solid rgba(214, 194, 122, 0.2);
+  color: rgba(214, 194, 122, 0.3);
+  opacity: 0.5;
+}
+
+.pdf-controls button.pdf-sync-btn:hover {
+  border-color: rgba(214, 194, 122, 0.6);
+  color: rgba(214, 194, 122, 0.85);
+  opacity: 1;
+  background: transparent;
+}
+
+.pdf-controls button.pdf-sync-btn.is-active {
+  background: #d6c27a;
+  border-color: #d6c27a;
+  color: #1a1a1a;
+  opacity: 1;
+}
+
+.pdf-controls button.pdf-sync-btn.is-active:hover {
+  background: #e0cc88;
+  border-color: #e0cc88;
+}
+
 .sidebar-divider {
   width: 28px;
   border-top: 1px solid rgba(214, 194, 122, 0.2);

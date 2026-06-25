@@ -124,6 +124,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   stackDropBefore = true;
   private layerStageUpdateScheduled = false;
   isUtilityPanelCollapsed = true;
+  syncPagesEnabled = false;
 
   private readonly TINT_COLORS = [
     '#000000',
@@ -882,6 +883,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   async renderPDFPage(item: CanvasItem, applyExistingEffects = true): Promise<void> {
+    const isFirstRender = item.panX === undefined;
     const page = await item.pdfDoc.getPage(item.currentPage);
     const baseViewport = page.getViewport({ scale: 1 });
     const availableWidth = this.getAvailableCanvasWidth();
@@ -908,7 +910,9 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     item.width = outputWidth;
     item.height = outputHeight;
-    this.resetItemPan(item);
+    if (isFirstRender) {
+      this.resetItemPan(item);
+    }
     item.effectsSupported = this.canReadImageData(canvas.width, canvas.height);
 
     if (item.effectsSupported) {
@@ -937,8 +941,13 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   async goToPage(item: CanvasItem, page: number | string): Promise<void> {
-    const p = Number(page);
-    if (p >= 1 && p <= item.totalPages && p !== item.currentPage) {
+    const raw = Number(page);
+    if (!Number.isFinite(raw) || raw < 1) return;
+    const p = Math.min(Math.round(raw), item.totalPages);
+    if (p === item.currentPage) return;
+    if (this.syncPagesEnabled) {
+      await this.syncAllPdfPagesByDelta(p - item.currentPage);
+    } else {
       item.currentPage = p;
       await this.renderPDFPage(item);
     }
@@ -946,15 +955,23 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   async prevPage(item: CanvasItem): Promise<void> {
     if (item.currentPage > 1) {
-      item.currentPage--;
-      await this.renderPDFPage(item);
+      if (this.syncPagesEnabled) {
+        await this.syncAllPdfPagesByDelta(-1);
+      } else {
+        item.currentPage--;
+        await this.renderPDFPage(item);
+      }
     }
   }
 
   async nextPage(item: CanvasItem): Promise<void> {
     if (item.currentPage < item.totalPages) {
-      item.currentPage++;
-      await this.renderPDFPage(item);
+      if (this.syncPagesEnabled) {
+        await this.syncAllPdfPagesByDelta(+1);
+      } else {
+        item.currentPage++;
+        await this.renderPDFPage(item);
+      }
     }
   }
 
@@ -1067,6 +1084,24 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.stackDragItem = null;
     this.stackDropPreviewId = null;
     this.stackDropBefore = true;
+  }
+
+  get pdfCount(): number {
+    return this.items.filter(i => i.type === 'pdf').length;
+  }
+
+  toggleSyncPages(): void {
+    this.syncPagesEnabled = !this.syncPagesEnabled;
+  }
+
+  private async syncAllPdfPagesByDelta(delta: number): Promise<void> {
+    const pdfItems = this.items.filter(i => i.type === 'pdf');
+    await Promise.all(
+      pdfItems.map(i => {
+        i.currentPage = Math.min(i.totalPages, Math.max(1, i.currentPage + delta));
+        return this.renderPDFPage(i);
+      })
+    );
   }
 
   toggleUtilityPanel(): void {

@@ -87,10 +87,21 @@
                       [value]="item.currentPage"
                       [min]="1"
                       [max]="item.totalPages"
+                      (click)="$any($event.target).select()"
+                      (keydown.enter)="goToPage(item, $any($event.target).value)"
                       (change)="goToPage(item, $any($event.target).value)"
                     />
                     <span>/ {{ item.totalPages }}</span>
                     <button (click)="nextPage(item)" [disabled]="item.currentPage >= item.totalPages">&#8250;</button>
+                    @if (pdfCount >= 2) {
+                      <button
+                        class="pdf-sync-btn"
+                        [class.is-active]="syncPagesEnabled"
+                        (click)="toggleSyncPages()"
+                        (mousedown)="$event.stopPropagation()"
+                        [title]="syncPagesEnabled ? 'Page sync: on' : 'Page sync: off'"
+                      ><i class="fa fa-link"></i></button>
+                    }
                   </div>
                 }
 
