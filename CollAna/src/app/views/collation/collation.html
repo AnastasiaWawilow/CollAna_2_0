@@ -103,15 +103,6 @@
                         (change)="onTintColorChange(item, $any($event.target).value)"
                         title="Choose color"
                       />
-                      <select
-                        class="effect-mode-select"
-                        [value]="item.effectMode ?? 'scanRobust'"
-                        (change)="setEffectMode(item, $any($event.target).value)"
-                        title="Effect mode"
-                      >
-                        <option value="scanRobust">Old scans</option>
-                        <option value="classic">Standard</option>
-                      </select>
                     </div>
 
                     <div class="threshold-bar" (mousedown)="$event.stopPropagation()">

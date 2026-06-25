@@ -253,26 +253,38 @@ export class Collation implements AfterViewInit, OnDestroy {
     return looksLikeOldScan ? 'scanRobust' : 'classic';
   }
 
-  private estimateBackgroundThreshold(imageData: ImageData): number {
+  private computeOtsuThreshold(imageData: ImageData): number {
     const data = imageData.data;
     const n = data.length / 4;
-    const hist = new Uint32Array(256);
+    const hist = new Float64Array(256);
 
     for (let i = 0; i < data.length; i += 4) {
       const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
       hist[lum]++;
     }
 
-    // Walk from bright end: find luminance below which 50% of pixels fall (= ink/background boundary)
-    let cumulative = 0;
-    for (let l = 255; l >= 0; l--) {
-      cumulative += hist[l];
-      if (cumulative / n >= 0.50) {
-        const safeL = Math.max(90, l - 15);
-        return Math.min(70, Math.max(15, 255 - safeL));
+    for (let i = 0; i < 256; i++) hist[i] /= n;
+
+    let sumTotal = 0;
+    for (let i = 0; i < 256; i++) sumTotal += i * hist[i];
+
+    let w0 = 0, sum0 = 0, maxVar = 0, otsuLum = 128;
+    for (let t = 0; t < 256; t++) {
+      w0 += hist[t];
+      if (w0 <= 0 || w0 >= 1) continue;
+      sum0 += t * hist[t];
+      const mean0 = sum0 / w0;
+      const mean1 = (sumTotal - sum0) / (1 - w0);
+      const betweenVar = w0 * (1 - w0) * (mean0 - mean1) * (mean0 - mean1);
+      if (betweenVar > maxVar) {
+        maxVar = betweenVar;
+        otsuLum = t;
       }
     }
-    return 35;
+
+    // otsuLum separates ink (below) from paper (above)
+    // whiteThreshold = 255 - otsuLum, clamped to valid slider range
+    return Math.min(85, Math.max(15, 255 - otsuLum - 10));
   }
 
   private toGrayscale(ctx: CanvasRenderingContext2D, w: number, h: number): void {
@@ -309,6 +321,15 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     const w = src.width;
     const h = src.height;
+
+    // Threshold=0: show original image unchanged
+    if (item.whiteThreshold === 0) {
+      ctx.clearRect(0, 0, w, h);
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(src.data), w, h), 0, 0);
+      this.refreshLayerPreview(item);
+      return;
+    }
+
     const working = new ImageData(new Uint8ClampedArray(src.data), w, h);
     const data = working.data;
 
@@ -323,9 +344,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     const mode: 'classic' | 'scanRobust' = item.effectMode ?? 'scanRobust';
 
     if (mode === 'scanRobust') {
-      // Mild blur first to suppress paper grain, then stronger sharpen to enhance text edges
-      const blurred = this.applyBoxBlur(data, w, h);
-      const sharpened = this.applySharpen(blurred, w, h, this.SCAN_ROBUST_SHARPEN_KERNEL);
+      const sharpened = this.applySharpen(data, w, h, this.SCAN_ROBUST_SHARPEN_KERNEL);
       data.set(sharpened);
 
       for (let i = 0; i < data.length; i += 4) {
@@ -358,10 +377,8 @@ export class Collation implements AfterViewInit, OnDestroy {
         continue;
       }
 
-      if (item.whiteThreshold === 0) {
-        data[i + 3] = maxAlpha;
-      } else if (mode === 'scanRobust') {
-        const robustEdge = 14;
+      if (mode === 'scanRobust') {
+        const robustEdge = 4;
         const paperLift = 10;
         const robustCutoff = Math.max(0, cutoff - paperLift);
 
@@ -387,24 +404,14 @@ export class Collation implements AfterViewInit, OnDestroy {
 
       const effectiveT = cutoff > 0 ? cutoff : 255;
 
-      if (item.whiteThreshold > 0) {
-        // Comparison mode: pure tint color, ink darkness modulates alpha
-        // tintStrength=0 → thin strokes semi-transparent, tintStrength=100 → all ink fully opaque
-        const inkDepth = Math.max(0, Math.min(1, 1 - lum / effectiveT));
-        data[i] = tr;
-        data[i + 1] = tg;
-        data[i + 2] = tb;
-        data[i + 3] = Math.round(data[i + 3] * ((1 - intensity) * (0.15 + 0.85 * inkDepth) + intensity));
-      } else {
-        // Preview mode (no threshold): luminance gradient from tint to white
-        const ratio = Math.min(1, Math.max(0, lum / effectiveT));
-        const baseR = tr + (255 - tr) * ratio;
-        const baseG = tg + (255 - tg) * ratio;
-        const baseB = tb + (255 - tb) * ratio;
-        data[i] = Math.round(baseR - (baseR - tr) * intensity);
-        data[i + 1] = Math.round(baseG - (baseG - tg) * intensity);
-        data[i + 2] = Math.round(baseB - (baseB - tb) * intensity);
-      }
+      // Pure tint color — no white mixing, no washed-out appearance
+      // Quadratic alpha falloff: dark ink ~93% opaque, bright bleed-through ~19% opaque
+      const lumRatio = Math.min(1, lum / effectiveT);
+      const inkAlphaFactor = Math.max(0, 1 - lumRatio * lumRatio);
+      data[i] = tr;
+      data[i + 1] = tg;
+      data[i + 2] = tb;
+      data[i + 3] = Math.round(data[i + 3] * inkAlphaFactor);
     }
 
     ctx.clearRect(0, 0, w, h);
@@ -807,7 +814,7 @@ export class Collation implements AfterViewInit, OnDestroy {
           item.originalImageData = ctx.getImageData(0, 0, w, h);
           item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
           if (item.effectMode === 'scanRobust') {
-            item.whiteThreshold = this.estimateBackgroundThreshold(item.originalImageData);
+            item.whiteThreshold = this.computeOtsuThreshold(item.originalImageData);
             item.effectsApplied = true;
             this.applyEffects(item);
           }
@@ -909,7 +916,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       if (!item.effectsApplied) {
         item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
         if (item.effectMode === 'scanRobust') {
-          item.whiteThreshold = this.estimateBackgroundThreshold(item.originalImageData);
+          item.whiteThreshold = this.computeOtsuThreshold(item.originalImageData);
           item.effectsApplied = true;
         }
       }
