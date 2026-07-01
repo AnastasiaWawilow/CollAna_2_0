@@ -68,7 +68,7 @@
               [id]="'wrapper-' + item.id"
               [style.left.px]="item.posX"
               [style.top.px]="item.posY"
-              [style.width.px]="item.width ?? 600"
+              [style.width.px]="(item.wrapperWidth ?? item.width) ?? 600"
               [style.--item-tint]="item.tintColor"
               [class.is-active]="item.isActive"
               (mousedown)="bringToFront(item)"
@@ -166,6 +166,47 @@
                       >+</button>
                     </div>
 
+                    <div class="perspective-bar" (mousedown)="$event.stopPropagation()">
+                      <button
+                        type="button"
+                        class="persp-btn"
+                        [class.is-active]="item.perspectiveMode"
+                        (click)="togglePerspective(item)"
+                        title="Perspektivische Transformation"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+                          <polygon points="3,12 4.5,2 9.5,2 11,12"/>
+                          <circle cx="4.5" cy="2"  r="1.4" fill="currentColor" stroke="none"/>
+                          <circle cx="9.5" cy="2"  r="1.4" fill="currentColor" stroke="none"/>
+                          <circle cx="3"   cy="12" r="1.4" fill="currentColor" stroke="none"/>
+                          <circle cx="11"  cy="12" r="1.4" fill="currentColor" stroke="none"/>
+                        </svg>
+                      </button>
+                      @if (item.perspectiveMode) {
+                        <button
+                          type="button"
+                          class="persp-btn"
+                          (click)="resetPerspective(item)"
+                          title="Ecken zurücksetzen"
+                        >
+                          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M2 6.5a4.5 4.5 0 1 1 .9 2.7"/>
+                            <polyline points="2,3.5 2,7 5.5,7"/>
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          class="persp-btn persp-btn--confirm"
+                          (click)="confirmPerspective(item)"
+                          title="Transformation übernehmen"
+                        >
+                          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="1.5,6.5 5,10.5 11.5,2.5"/>
+                          </svg>
+                        </button>
+                      }
+                    </div>
+
                 <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Remove">&times;</button>
               </div>
 
@@ -174,6 +215,7 @@
                 <div
                   class="canvas-viewport"
                   [id]="'viewport-' + item.id"
+                  [class.perspective-active]="item.perspectiveMode"
                   (mousedown)="onViewportMouseDown($event, item)"
                   (wheel)="onZoomWheel($event, item)"
                 >
@@ -182,6 +224,30 @@
                     [style.transform]="getZoomTransform(item)"
                     style="transform-origin: top left;"
                   ></canvas>
+
+                  @if (item.perspectiveMode && item.perspectiveCorners) {
+                    <svg class="perspective-overlay" aria-hidden="true">
+                      <polygon
+                        [attr.points]="getPerspectivePolygon(item)"
+                        fill="none"
+                        [attr.stroke]="item.tintColor"
+                        stroke-width="1.5"
+                        stroke-dasharray="6 4"
+                        opacity="0.75"
+                      />
+                    </svg>
+                    @for (handle of getCornerHandles(item); track handle.key) {
+                      <div
+                        class="perspective-handle"
+                        [style.left.px]="handle.x"
+                        [style.top.px]="handle.y"
+                        [style.border-color]="item.tintColor"
+                        [class.is-dragging]="perspHandleDrag?.corner === handle.key && perspHandleDrag?.item === item"
+                        (mousedown)="onPerspectiveHandleDown($event, item, handle.key)"
+                        [attr.title]="handle.key.toUpperCase()"
+                      ></div>
+                    }
+                  }
                 </div>
               </div>
 

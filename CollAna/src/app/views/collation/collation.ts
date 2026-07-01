@@ -16,6 +16,13 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url
 ).toString();
 
+export interface PerspectiveCorners {
+  tl: { x: number; y: number };
+  tr: { x: number; y: number };
+  br: { x: number; y: number };
+  bl: { x: number; y: number };
+}
+
 export interface CanvasItem {
   id: string;
   type: 'image' | 'pdf';
@@ -45,6 +52,10 @@ export interface CanvasItem {
   panY?: number;
   isActive?: boolean;
   effectMode?: 'classic' | 'scanRobust';
+  perspectiveCorners?: PerspectiveCorners;
+  perspectiveMode?: boolean;
+  wrapperWidth?: number;
+  pdfPageData?: Map<number, ImageData>;
 }
 
 type ViewportPanState = {
@@ -115,6 +126,12 @@ export class Collation implements AfterViewInit, OnDestroy {
   private layerDragStartY = 0;
   private layerItemStartPosX = 0;
   private layerItemStartPosY = 0;
+
+  perspHandleDrag: {
+    item: CanvasItem;
+    corner: keyof PerspectiveCorners;
+    viewport: HTMLElement;
+  } | null = null;
   readonly LAYER_SCALE = 8;
 
   layerStageWidth = 480;
@@ -362,6 +379,12 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
 
     for (let i = 0; i < data.length; i += 4) {
+      // Preserve pixels that were already transparent (e.g. outside perspective warp region)
+      if (src.data[i + 3] === 0) {
+        data[i] = 0; data[i + 1] = 0; data[i + 2] = 0; data[i + 3] = 0;
+        continue;
+      }
+
       const r = data[i];
       const g = data[i + 1];
       const b = data[i + 2];
@@ -511,6 +534,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   onViewportMouseDown(event: MouseEvent, item: CanvasItem): void {
     if (event.button !== 0) return;
+    if (item.perspectiveMode) return;
     const viewport = event.currentTarget as HTMLElement;
     if (!viewport) return;
 
@@ -570,6 +594,22 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mousemove', ['$event'])
   onMouseMove(event: MouseEvent): void {
+    if (this.perspHandleDrag) {
+      event.preventDefault();
+      const { item, corner, viewport } = this.perspHandleDrag;
+      if (item.perspectiveCorners) {
+        const rect = viewport.getBoundingClientRect();
+        const zoom = this.getZoomScale(item);
+        const panX = item.panX ?? 0;
+        const panY = item.panY ?? 0;
+        item.perspectiveCorners[corner] = {
+          x: (event.clientX - rect.left - panX) / zoom,
+          y: (event.clientY - rect.top  - panY) / zoom,
+        };
+        this.cdr.detectChanges();
+      }
+      return;
+    }
     if (this.viewportPanState) {
       event.preventDefault();
       const { viewport, item, startX, startY, startPanX, startPanY } = this.viewportPanState;
@@ -604,7 +644,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.ngZone.runOutsideAngular(() => {
         const dx = event.clientX - this.resizeStartX;
         const maxWidth = this.getAvailableCanvasWidth();
-        this.resizingItem!.width = Math.max(
+        this.resizingItem!.wrapperWidth = Math.max(
           MIN_WIDTH,
           Math.min(maxWidth, this.resizeStartW + dx)
         );
@@ -615,6 +655,10 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mouseup')
   onMouseUp(): void {
+    if (this.perspHandleDrag) {
+      this.perspHandleDrag = null;
+      this.cdr.detectChanges();
+    }
     if (this.viewportPanState) {
       this.viewportPanState = null;
     }
@@ -630,10 +674,14 @@ export class Collation implements AfterViewInit, OnDestroy {
       updated = true;
     }
     if (this.resizingItem) {
-      if (this.resizingItem.type === 'pdf') {
-        void this.rerenderPDFToFit(this.resizingItem);
-      } else {
-        this.rerenderImageToFit(this.resizingItem);
+      const item = this.resizingItem;
+      const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+      const displayW = item.wrapperWidth ?? item.width ?? 0;
+      if (canvas && canvas.width > 0 && displayW > 0) {
+        item.zoom = Math.max(this.MIN_ZOOM, Math.min(this.MAX_ZOOM, displayW / canvas.width));
+        item.panX = 0;
+        item.panY = 0;
+        this.cdr.detectChanges();
       }
       this.resizingItem = null;
       updated = true;
@@ -648,7 +696,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     event.stopPropagation();
     this.resizingItem = item;
     this.resizeStartX = event.clientX;
-    this.resizeStartW = item.width ?? 600;
+    this.resizeStartW = item.wrapperWidth ?? item.width ?? 600;
   }
 
   private applyPosition(item: CanvasItem): void {
@@ -661,7 +709,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   private applyWidth(item: CanvasItem): void {
     const el = document.getElementById('wrapper-' + item.id);
-    if (el) el.style.width = item.width + 'px';
+    if (el) el.style.width = (item.wrapperWidth ?? item.width) + 'px';
   }
 
   private beginItemDrag(event: MouseEvent, item: CanvasItem): void {
@@ -803,6 +851,7 @@ export class Collation implements AfterViewInit, OnDestroy {
         canvas.height = h;
         item.width = w;
         item.height = h;
+        item.wrapperWidth = w;
         this.resetItemPan(item);
 
         const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
@@ -814,11 +863,9 @@ export class Collation implements AfterViewInit, OnDestroy {
         if (item.effectsSupported) {
           item.originalImageData = ctx.getImageData(0, 0, w, h);
           item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
-          if (item.effectMode === 'scanRobust') {
-            item.whiteThreshold = this.computeOtsuThreshold(item.originalImageData);
-            item.effectsApplied = true;
-            this.applyEffects(item);
-          }
+          item.whiteThreshold = this.computeOtsuThreshold(item.originalImageData);
+          item.effectsApplied = true;
+          this.applyEffects(item);
         } else {
           item.originalImageData = undefined;
           console.warn('ImageData übersprungen (zu groß):', w, h);
@@ -899,6 +946,33 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) { console.warn('Canvas nicht gefunden:', item.canvasId); return; }
+
+    // Restore confirmed perspective warp for this page if available
+    if (item.pdfPageData?.has(item.currentPage)) {
+      const stored = item.pdfPageData.get(item.currentPage)!;
+      canvas.width  = stored.width;
+      canvas.height = stored.height;
+      const sctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      sctx.clearRect(0, 0, stored.width, stored.height);
+      sctx.putImageData(stored, 0, 0);
+      item.width  = stored.width;
+      item.height = stored.height;
+      if (isFirstRender) {
+        item.wrapperWidth = stored.width;
+        this.resetItemPan(item);
+      }
+      item.originalImageData = new ImageData(new Uint8ClampedArray(stored.data), stored.width, stored.height);
+      item.effectsSupported  = this.canReadImageData(stored.width, stored.height);
+      this.updateLayerPreviewFromCanvas(item, canvas);
+      if (applyExistingEffects && item.effectsApplied && item.effectsSupported) {
+        this.applyEffects(item);
+      }
+      this.refreshLayerPreview(item);
+      this.cdr.detectChanges();
+      this.scheduleLayerStageUpdate();
+      return;
+    }
+
     const outputWidth = Math.ceil(viewport.width);
     const outputHeight = Math.ceil(viewport.height);
 
@@ -911,6 +985,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     item.width = outputWidth;
     item.height = outputHeight;
     if (isFirstRender) {
+      item.wrapperWidth = outputWidth;
       this.resetItemPan(item);
     }
     item.effectsSupported = this.canReadImageData(canvas.width, canvas.height);
@@ -919,10 +994,8 @@ export class Collation implements AfterViewInit, OnDestroy {
       item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       if (!item.effectsApplied) {
         item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
-        if (item.effectMode === 'scanRobust') {
-          item.whiteThreshold = this.computeOtsuThreshold(item.originalImageData);
-          item.effectsApplied = true;
-        }
+        item.whiteThreshold = this.computeOtsuThreshold(item.originalImageData);
+        item.effectsApplied = true;
       }
     } else {
       item.originalImageData = undefined;
@@ -1185,6 +1258,18 @@ export class Collation implements AfterViewInit, OnDestroy {
     const scale = this.getZoomScale(item);
     const panX = item.panX ?? 0;
     const panY = item.panY ?? 0;
+
+    if (item.perspectiveMode && item.perspectiveCorners && item.width && item.height) {
+      const { tl, tr, br, bl } = item.perspectiveCorners;
+      const w = item.width;
+      const h = item.height;
+      const H = this.computeHomography(
+        [[0, 0], [w, 0], [w, h], [0, h]],
+        [[tl.x, tl.y], [tr.x, tr.y], [br.x, br.y], [bl.x, bl.y]]
+      );
+      return `translate(${panX}px, ${panY}px) scale(${scale}) ${this.perspectiveToCSS(H)}`;
+    }
+
     return `translate(${panX}px, ${panY}px) scale(${scale})`;
   }
 
@@ -1282,6 +1367,174 @@ export class Collation implements AfterViewInit, OnDestroy {
       : 0;
 
     this.clampPanToBounds(item, viewport);
+  }
+
+  // ===== PERSPECTIVE TRANSFORM =====
+
+  private initPerspectiveCorners(item: CanvasItem): PerspectiveCorners {
+    const w = item.width ?? 0;
+    const h = item.height ?? 0;
+    return {
+      tl: { x: 0, y: 0 },
+      tr: { x: w, y: 0 },
+      br: { x: w, y: h },
+      bl: { x: 0, y: h },
+    };
+  }
+
+  togglePerspective(item: CanvasItem): void {
+    if (!item.perspectiveMode) {
+      if (!item.perspectiveCorners) {
+        item.perspectiveCorners = this.initPerspectiveCorners(item);
+      }
+      item.perspectiveMode = true;
+    } else {
+      item.perspectiveMode = false;
+    }
+    this.cdr.detectChanges();
+  }
+
+  resetPerspective(item: CanvasItem): void {
+    item.perspectiveCorners = this.initPerspectiveCorners(item);
+    this.cdr.detectChanges();
+  }
+
+  async confirmPerspective(item: CanvasItem): Promise<void> {
+    if (!item.perspectiveCorners || !item.width || !item.height) return;
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
+    if (!canvas) return;
+
+    this.setLoading(true);
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    const w = canvas.width;
+    const h = canvas.height;
+    const { tl, tr, br, bl } = item.perspectiveCorners;
+
+    const srcData = item.originalImageData ?? ctx.getImageData(0, 0, w, h);
+
+    // Inverse homography: output pixel (same canvas size) → source pixel
+    const Hinv = this.computeHomography(
+      [[tl.x, tl.y], [tr.x, tr.y], [br.x, br.y], [bl.x, bl.y]],
+      [[0, 0], [w, 0], [w, h], [0, h]]
+    );
+
+    const src = srcData.data;
+    const output = new ImageData(w, h);
+    const dst = output.data;
+
+    for (let oy = 0; oy < h; oy++) {
+      for (let ox = 0; ox < w; ox++) {
+        const denom = Hinv[6] * ox + Hinv[7] * oy + Hinv[8];
+        if (Math.abs(denom) < 1e-10) continue;
+        const sx = (Hinv[0] * ox + Hinv[1] * oy + Hinv[2]) / denom;
+        const sy = (Hinv[3] * ox + Hinv[4] * oy + Hinv[5]) / denom;
+        if (sx < 0 || sy < 0 || sx >= w - 1 || sy >= h - 1) continue;
+
+        const x0 = Math.floor(sx);
+        const y0 = Math.floor(sy);
+        const fx = sx - x0;
+        const fy = sy - y0;
+
+        const idx = (oy * w + ox) * 4;
+        for (let c = 0; c < 4; c++) {
+          dst[idx + c] = Math.round(
+            src[(y0 * w + x0) * 4 + c]           * (1 - fx) * (1 - fy) +
+            src[(y0 * w + x0 + 1) * 4 + c]       * fx       * (1 - fy) +
+            src[((y0 + 1) * w + x0) * 4 + c]     * (1 - fx) * fy       +
+            src[((y0 + 1) * w + x0 + 1) * 4 + c] * fx       * fy
+          );
+        }
+      }
+    }
+
+    ctx.putImageData(output, 0, 0);
+    item.originalImageData  = output;
+    item.perspectiveCorners = this.initPerspectiveCorners(item);
+    item.perspectiveMode    = false;
+
+    if (item.type === 'pdf') {
+      if (!item.pdfPageData) item.pdfPageData = new Map();
+      item.pdfPageData.set(item.currentPage, output);
+    }
+
+    if (item.effectsApplied && item.effectsSupported) {
+      this.applyEffects(item);
+    }
+
+    this.updateLayerPreviewFromCanvas(item, canvas);
+    this.scheduleLayerStageUpdate();
+    this.setLoading(false);
+  }
+
+  getCornerHandles(item: CanvasItem): { key: keyof PerspectiveCorners; x: number; y: number }[] {
+    if (!item.perspectiveCorners) return [];
+    const z = this.getZoomScale(item);
+    const px = item.panX ?? 0;
+    const py = item.panY ?? 0;
+    const c = item.perspectiveCorners;
+    return [
+      { key: 'tl' as keyof PerspectiveCorners, x: px + c.tl.x * z, y: py + c.tl.y * z },
+      { key: 'tr' as keyof PerspectiveCorners, x: px + c.tr.x * z, y: py + c.tr.y * z },
+      { key: 'br' as keyof PerspectiveCorners, x: px + c.br.x * z, y: py + c.br.y * z },
+      { key: 'bl' as keyof PerspectiveCorners, x: px + c.bl.x * z, y: py + c.bl.y * z },
+    ];
+  }
+
+  getPerspectivePolygon(item: CanvasItem): string {
+    return this.getCornerHandles(item).map(h => `${h.x},${h.y}`).join(' ');
+  }
+
+  onPerspectiveHandleDown(
+    event: MouseEvent,
+    item: CanvasItem,
+    corner: keyof PerspectiveCorners
+  ): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const viewport = this.getViewportEl(item);
+    if (!viewport) return;
+    this.perspHandleDrag = { item, corner, viewport };
+  }
+
+  private computeHomography(src: [number, number][], dst: [number, number][]): number[] {
+    // Build augmented 8×9 matrix for Gauss-Jordan (h33 fixed to 1)
+    const M: number[][] = [];
+    for (let i = 0; i < 4; i++) {
+      const [sx, sy] = src[i];
+      const [dx, dy] = dst[i];
+      M.push([sx, sy, 1, 0,  0,  0, -dx * sx, -dx * sy, dx]);
+      M.push([0,  0,  0, sx, sy, 1, -dy * sx, -dy * sy, dy]);
+    }
+    const n = 8;
+    for (let col = 0; col < n; col++) {
+      let maxRow = col;
+      for (let row = col + 1; row < n; row++) {
+        if (Math.abs(M[row][col]) > Math.abs(M[maxRow][col])) maxRow = row;
+      }
+      [M[col], M[maxRow]] = [M[maxRow], M[col]];
+      const pivot = M[col][col];
+      if (Math.abs(pivot) < 1e-10) continue;
+      for (let k = col; k <= n; k++) M[col][k] /= pivot;
+      for (let row = 0; row < n; row++) {
+        if (row === col) continue;
+        const f = M[row][col];
+        for (let k = col; k <= n; k++) M[row][k] -= f * M[col][k];
+      }
+    }
+    return [...M.map(row => row[n]), 1];
+  }
+
+  // Embed 3×3 homography into CSS matrix3d (column-major 4×4)
+  private perspectiveToCSS(h: number[]): string {
+    return (
+      `matrix3d(` +
+      `${h[0]},${h[3]},0,${h[6]},` +
+      `${h[1]},${h[4]},0,${h[7]},` +
+      `0,0,1,0,` +
+      `${h[2]},${h[5]},0,${h[8]})`
+    );
   }
 
   exportAsImageProject(): void {}

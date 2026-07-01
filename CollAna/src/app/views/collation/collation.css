@@ -64,17 +64,15 @@
   outline: none;
   display: inline-flex;
   align-items: center;
-  transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
-  border: 1px solid rgba(214, 194, 122, 0.2);
-  color: rgba(214, 194, 122, 0.3);
-  opacity: 0.5;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  border: 1px solid rgba(214, 194, 122, 0.3);
+  color: rgba(214, 194, 122, 0.8);
 }
 
 .pdf-controls button.pdf-sync-btn:hover {
   border-color: rgba(214, 194, 122, 0.6);
-  color: rgba(214, 194, 122, 0.85);
-  opacity: 1;
-  background: transparent;
+  color: rgba(214, 194, 122, 1);
+  background: rgba(214, 194, 122, 0.1);
 }
 
 .pdf-controls button.pdf-sync-btn.is-active {
@@ -1078,6 +1076,100 @@
     padding-inline: 0;
   }
 }
+
+/* ===== PERSPECTIVE TRANSFORM ===== */
+
+.perspective-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.persp-btn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 0.5rem;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid rgba(214, 194, 122, 0.3);
+  border-radius: 4px;
+  color: rgba(214, 194, 122, 0.8);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  flex-shrink: 0;
+}
+
+.persp-btn:hover {
+  border-color: rgba(214, 194, 122, 0.6);
+  color: rgba(214, 194, 122, 1);
+  background: rgba(214, 194, 122, 0.1);
+}
+
+.persp-btn.is-active {
+  background: #d6c27a;
+  border-color: #d6c27a;
+  color: #1a1a1a;
+  opacity: 1;
+}
+
+.persp-btn--confirm {
+  border-color: rgba(110, 200, 110, 0.45);
+  color: rgba(110, 200, 110, 0.85);
+}
+
+.persp-btn--confirm:hover {
+  border-color: rgba(110, 200, 110, 0.85);
+  color: rgb(140, 230, 140);
+  background: rgba(110, 200, 110, 0.1);
+}
+
+.canvas-viewport.perspective-active {
+  overflow: visible !important;
+  cursor: default !important;
+}
+
+.perspective-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 10;
+}
+
+.perspective-handle {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border: 2.5px solid;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  transform: translate(-50%, -50%);
+  cursor: crosshair;
+  z-index: 20;
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(255, 255, 255, 0.4) inset;
+  transition: transform 0.1s ease, background 0.1s ease;
+}
+
+.perspective-handle:hover {
+  transform: translate(-50%, -50%) scale(1.35);
+  background: #fff;
+}
+
+.perspective-handle.is-dragging {
+  transform: translate(-50%, -50%) scale(1.5);
+  background: #fff;
+  cursor: grabbing;
+}
+
 
 @media (max-width: 768px) {
   .canvas-scroll-wrapper {
