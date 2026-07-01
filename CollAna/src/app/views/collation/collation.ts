@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import { NgbDropdownModule, NgbNavModule } from '@ng-bootstrap/ng-bootstrap';
 import * as pdfjsLib from 'pdfjs-dist';
+import { jsPDF } from 'jspdf';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.mjs',
@@ -56,6 +57,8 @@ export interface CanvasItem {
   perspectiveMode?: boolean;
   wrapperWidth?: number;
   pdfPageData?: Map<number, ImageData>;
+  committedPerspectiveCorners?: PerspectiveCorners;
+  committedPerspectiveByPage?: Map<number, PerspectiveCorners>;
 }
 
 type ViewportPanState = {
@@ -984,6 +987,15 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     item.width = outputWidth;
     item.height = outputHeight;
+
+    if (item.committedPerspectiveByPage?.has(item.currentPage)) {
+      item.committedPerspectiveCorners = this.clonePerspectiveCorners(
+        item.committedPerspectiveByPage.get(item.currentPage)!
+      );
+    } else {
+      item.committedPerspectiveCorners = undefined;
+    }
+
     if (isFirstRender) {
       item.wrapperWidth = outputWidth;
       this.resetItemPan(item);
@@ -1259,8 +1271,13 @@ export class Collation implements AfterViewInit, OnDestroy {
     const panX = item.panX ?? 0;
     const panY = item.panY ?? 0;
 
-    if (item.perspectiveMode && item.perspectiveCorners && item.width && item.height) {
-      const { tl, tr, br, bl } = item.perspectiveCorners;
+    const activeCorners =
+      (item.perspectiveMode && item.perspectiveCorners)
+        ? item.perspectiveCorners
+        : item.committedPerspectiveCorners;
+
+    if (activeCorners && item.width && item.height) {
+      const { tl, tr, br, bl } = activeCorners;
       const w = item.width;
       const h = item.height;
       const H = this.computeHomography(
@@ -1382,6 +1399,15 @@ export class Collation implements AfterViewInit, OnDestroy {
     };
   }
 
+  private clonePerspectiveCorners(corners: PerspectiveCorners): PerspectiveCorners {
+    return {
+      tl: { x: corners.tl.x, y: corners.tl.y },
+      tr: { x: corners.tr.x, y: corners.tr.y },
+      br: { x: corners.br.x, y: corners.br.y },
+      bl: { x: corners.bl.x, y: corners.bl.y },
+    };
+  }
+
   togglePerspective(item: CanvasItem): void {
     if (!item.perspectiveMode) {
       if (!item.perspectiveCorners) {
@@ -1401,71 +1427,26 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   async confirmPerspective(item: CanvasItem): Promise<void> {
     if (!item.perspectiveCorners || !item.width || !item.height) return;
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
-    if (!canvas) return;
 
-    this.setLoading(true);
-    await new Promise(resolve => setTimeout(resolve, 30));
-
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-    const w = canvas.width;
-    const h = canvas.height;
-    const { tl, tr, br, bl } = item.perspectiveCorners;
-
-    const srcData = item.originalImageData ?? ctx.getImageData(0, 0, w, h);
-
-    // Inverse homography: output pixel (same canvas size) → source pixel
-    const Hinv = this.computeHomography(
-      [[tl.x, tl.y], [tr.x, tr.y], [br.x, br.y], [bl.x, bl.y]],
-      [[0, 0], [w, 0], [w, h], [0, h]]
-    );
-
-    const src = srcData.data;
-    const output = new ImageData(w, h);
-    const dst = output.data;
-
-    for (let oy = 0; oy < h; oy++) {
-      for (let ox = 0; ox < w; ox++) {
-        const denom = Hinv[6] * ox + Hinv[7] * oy + Hinv[8];
-        if (Math.abs(denom) < 1e-10) continue;
-        const sx = (Hinv[0] * ox + Hinv[1] * oy + Hinv[2]) / denom;
-        const sy = (Hinv[3] * ox + Hinv[4] * oy + Hinv[5]) / denom;
-        if (sx < 0 || sy < 0 || sx >= w - 1 || sy >= h - 1) continue;
-
-        const x0 = Math.floor(sx);
-        const y0 = Math.floor(sy);
-        const fx = sx - x0;
-        const fy = sy - y0;
-
-        const idx = (oy * w + ox) * 4;
-        for (let c = 0; c < 4; c++) {
-          dst[idx + c] = Math.round(
-            src[(y0 * w + x0) * 4 + c]           * (1 - fx) * (1 - fy) +
-            src[(y0 * w + x0 + 1) * 4 + c]       * fx       * (1 - fy) +
-            src[((y0 + 1) * w + x0) * 4 + c]     * (1 - fx) * fy       +
-            src[((y0 + 1) * w + x0 + 1) * 4 + c] * fx       * fy
-          );
-        }
-      }
-    }
-
-    ctx.putImageData(output, 0, 0);
-    item.originalImageData  = output;
-    item.perspectiveCorners = this.initPerspectiveCorners(item);
-    item.perspectiveMode    = false;
+    const committed = this.clonePerspectiveCorners(item.perspectiveCorners);
+    item.committedPerspectiveCorners = committed;
 
     if (item.type === 'pdf') {
-      if (!item.pdfPageData) item.pdfPageData = new Map();
-      item.pdfPageData.set(item.currentPage, output);
+      if (!item.committedPerspectiveByPage) {
+        item.committedPerspectiveByPage = new Map<number, PerspectiveCorners>();
+      }
+      item.committedPerspectiveByPage.set(
+        item.currentPage,
+        this.clonePerspectiveCorners(committed)
+      );
     }
 
-    if (item.effectsApplied && item.effectsSupported) {
-      this.applyEffects(item);
-    }
+    item.perspectiveMode = false;
+    item.perspectiveCorners = this.initPerspectiveCorners(item);
 
-    this.updateLayerPreviewFromCanvas(item, canvas);
+    this.refreshLayerPreview(item);
     this.scheduleLayerStageUpdate();
-    this.setLoading(false);
+    this.cdr.detectChanges();
   }
 
   getCornerHandles(item: CanvasItem): { key: keyof PerspectiveCorners; x: number; y: number }[] {
@@ -1538,7 +1519,181 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   exportAsImageProject(): void {}
-  exportAsPDF(): void {}
+  async exportAsPDF(): Promise<void> {
+    if (!this.items.length) {
+      alert('Es gibt keine Elemente zum Exportieren.');
+      return;
+    }
+
+    const pdfItems = this.items.filter(item => item.type === 'pdf');
+    const originalPages = new Map<string, number>(
+      pdfItems.map(item => [item.id, item.currentPage])
+    );
+
+    this.setLoading(true);
+
+    try {
+      const buildStageCanvas = (): HTMLCanvasElement => {
+        const sortedItems = [...this.items];
+
+        const stageWidth = Math.max(
+          1,
+          ...sortedItems.map(item => {
+            const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+            const zoom = this.getZoomScale(item);
+            const panX = item.panX ?? 0;
+            return Math.max(0, item.posX + panX + (canvas?.width ?? item.width ?? 0) * zoom);
+          })
+        );
+
+        const stageHeight = Math.max(
+          1,
+          ...sortedItems.map(item => {
+            const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+            const zoom = this.getZoomScale(item);
+            const panY = item.panY ?? 0;
+            return Math.max(0, item.posY + panY + (canvas?.height ?? item.height ?? 0) * zoom);
+          })
+        );
+
+        const exportCanvas = document.createElement('canvas');
+        exportCanvas.width = Math.ceil(stageWidth);
+        exportCanvas.height = Math.ceil(stageHeight);
+
+        const exportCtx = exportCanvas.getContext('2d');
+        if (!exportCtx) {
+          throw new Error('PDF-Export konnte nicht gestartet werden (kein Canvas-Kontext).');
+        }
+
+        exportCtx.clearRect(0, 0, exportCanvas.width, exportCanvas.height);
+
+        for (const item of sortedItems) {
+          const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+          if (!canvas) continue;
+
+          const zoom = this.getZoomScale(item);
+          const panX = item.panX ?? 0;
+          const panY = item.panY ?? 0;
+
+          exportCtx.drawImage(
+            canvas,
+            Math.round(item.posX + panX),
+            Math.round(item.posY + panY),
+            Math.round(canvas.width * zoom),
+            Math.round(canvas.height * zoom)
+          );
+        }
+
+        return exportCanvas;
+      };
+
+      // Bestimme Anzahl der zu exportierenden Seiten:
+      // - wenn PDFs vorhanden: max Seitenzahl aller PDFs
+      // - sonst: 1 Seite (nur Bilder)
+      const totalExportPages = pdfItems.length
+        ? Math.max(...pdfItems.map(item => item.totalPages))
+        : 1;
+
+      // Erste Seite vorbereiten (für Orientierung)
+      if (pdfItems.length) {
+        for (const item of pdfItems) {
+          item.currentPage = Math.min(1, item.totalPages);
+        }
+        await Promise.all(pdfItems.map(item => this.renderPDFPage(item)));
+      }
+
+      const firstCanvas = buildStageCanvas();
+      const firstOrientation: 'portrait' | 'landscape' =
+        firstCanvas.width >= firstCanvas.height ? 'landscape' : 'portrait';
+
+      const pdf = new jsPDF({
+        orientation: firstOrientation,
+        unit: 'mm',
+        format: 'a4',
+        compress: true,
+      });
+
+      const marginMm = 10;
+
+      const addCanvasToPdfPage = (canvas: HTMLCanvasElement, isFirstPage: boolean): void => {
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const pageHeight = pdf.internal.pageSize.getHeight();
+
+        const availableWidth = pageWidth - marginMm * 2;
+        const availableHeight = pageHeight - marginMm * 2;
+
+        const widthScale = availableWidth / canvas.width;
+        const heightScale = availableHeight / canvas.height;
+        const scale = Math.min(widthScale, heightScale);
+
+        const renderWidth = canvas.width * scale;
+        const renderHeight = canvas.height * scale;
+
+        const offsetX = (pageWidth - renderWidth) / 2;
+        const offsetY = (pageHeight - renderHeight) / 2;
+
+        if (!isFirstPage) {
+          pdf.addPage();
+        }
+
+        const imageDataUrl = canvas.toDataURL('image/png');
+        pdf.addImage(imageDataUrl, 'PNG', offsetX, offsetY, renderWidth, renderHeight);
+      };
+
+      for (let page = 1; page <= totalExportPages; page++) {
+        if (pdfItems.length) {
+          for (const item of pdfItems) {
+            item.currentPage = Math.min(page, item.totalPages);
+          }
+          await Promise.all(pdfItems.map(item => this.renderPDFPage(item)));
+        }
+
+        const pageCanvas = buildStageCanvas();
+
+        if (page > 1) {
+          const orientation: 'portrait' | 'landscape' =
+            pageCanvas.width >= pageCanvas.height ? 'landscape' : 'portrait';
+          pdf.addPage('a4', orientation);
+          const currentPage = pdf.getNumberOfPages();
+          pdf.setPage(currentPage);
+
+          const pageWidth = pdf.internal.pageSize.getWidth();
+          const pageHeight = pdf.internal.pageSize.getHeight();
+          const availableWidth = pageWidth - marginMm * 2;
+          const availableHeight = pageHeight - marginMm * 2;
+          const widthScale = availableWidth / pageCanvas.width;
+          const heightScale = availableHeight / pageCanvas.height;
+          const scale = Math.min(widthScale, heightScale);
+          const renderWidth = pageCanvas.width * scale;
+          const renderHeight = pageCanvas.height * scale;
+          const offsetX = (pageWidth - renderWidth) / 2;
+          const offsetY = (pageHeight - renderHeight) / 2;
+          const imageDataUrl = pageCanvas.toDataURL('image/png');
+          pdf.addImage(imageDataUrl, 'PNG', offsetX, offsetY, renderWidth, renderHeight);
+        } else {
+          addCanvasToPdfPage(pageCanvas, true);
+        }
+      }
+
+      pdf.save(`collation-a4-${new Date().toISOString().replace(/[:.]/g, '-')}.pdf`);
+    } catch (err) {
+      console.error(err);
+      alert('PDF-Export fehlgeschlagen.');
+    } finally {
+      // Ursprüngliche Seite wiederherstellen
+      await Promise.all(
+        pdfItems.map(async item => {
+          const originalPage = originalPages.get(item.id);
+          if (!originalPage) return;
+          item.currentPage = originalPage;
+          await this.renderPDFPage(item);
+        })
+      );
+
+      this.setLoading(false);
+      this.cdr.detectChanges();
+    }
+  }
   exportAsSingleImage(): void {}
 
   private applySharpen(source: Uint8ClampedArray, width: number, height: number, kernelOverride?: number[]): Uint8ClampedArray {
