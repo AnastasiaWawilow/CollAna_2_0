@@ -1252,3 +1252,12 @@
   transform: translate(-50%, -50%) rotate(45deg) scale(1.4);
   background: rgba(30, 30, 30, 0.9);
 }
+
+.mesh-preview-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+  pointer-events: none;
+  image-rendering: auto;
+}

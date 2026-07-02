@@ -73,6 +73,7 @@ export interface CanvasItem {
   meshWarpGrid?: MeshGrid;
   committedMeshWarpGrid?: MeshGrid;
   meshWarpByPage?: Map<number, MeshGrid>;
+  _meshWarpSrcData?: ImageData;
 }
 
 type ViewportPanState = {
@@ -187,6 +188,8 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly VIEWPORT_MARGIN = 80;
   private readonly MESH_ROWS = 5;
   private readonly MESH_COLS = 5;
+  private readonly MESH_PREVIEW_SCALE = 4;
+  private meshPreviewScheduled = false;
   private readonly EFFECTS_DEBOUNCE_MS = 80;
   private readonly effectsDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -632,7 +635,7 @@ export class Collation implements AfterViewInit, OnDestroy {
         const zoom = this.getZoomScale(item);
         item.meshWarpGrid.points[row][col].dstX = startDstX + (event.clientX - startMouseX) / zoom;
         item.meshWarpGrid.points[row][col].dstY = startDstY + (event.clientY - startMouseY) / zoom;
-        this.cdr.detectChanges();
+        this.scheduleMeshPreview(item);
       }
       return;
     }
@@ -1630,9 +1633,15 @@ export class Collation implements AfterViewInit, OnDestroy {
           ? this.cloneMeshGrid(committed)
           : this.initMeshGrid(item);
       }
+      const srcCanvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+      const srcCtx = srcCanvas?.getContext('2d', { willReadFrequently: true });
+      if (srcCtx && srcCanvas) {
+        item._meshWarpSrcData = srcCtx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
+      }
       item.meshWarpMode = true;
     } else {
       item.meshWarpMode = false;
+      item._meshWarpSrcData = undefined;
     }
     this.cdr.detectChanges();
   }
@@ -1640,6 +1649,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   resetMeshWarp(item: CanvasItem): void {
     item.meshWarpGrid = this.initMeshGrid(item);
     item.committedMeshWarpGrid = undefined;
+    item._meshWarpSrcData = undefined;
     if (item.type === 'pdf' && item.meshWarpByPage) {
       item.meshWarpByPage.delete(item.currentPage);
     }
@@ -1650,6 +1660,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   async confirmMeshWarp(item: CanvasItem): Promise<void> {
     if (!item.meshWarpGrid) return;
     await this.applyMeshWarpPixels(item);
+    item._meshWarpSrcData = undefined;
     item.committedMeshWarpGrid = this.cloneMeshGrid(item.meshWarpGrid);
     if (item.type === 'pdf') {
       if (!item.meshWarpByPage) item.meshWarpByPage = new Map();
@@ -1708,6 +1719,93 @@ export class Collation implements AfterViewInit, OnDestroy {
       startDstX: p.dstX,
       startDstY: p.dstY,
     };
+  }
+
+  private scheduleMeshPreview(item: CanvasItem): void {
+    this.cdr.detectChanges();
+    if (this.meshPreviewScheduled) return;
+    this.meshPreviewScheduled = true;
+    requestAnimationFrame(() => {
+      this.meshPreviewScheduled = false;
+      this.renderMeshPreview(item);
+    });
+  }
+
+  private renderMeshPreview(item: CanvasItem): void {
+    if (!item.meshWarpGrid || !item._meshWarpSrcData) return;
+    const preview = document.getElementById('mesh-preview-' + item.id) as HTMLCanvasElement | null;
+    if (!preview) return;
+    const S = this.MESH_PREVIEW_SCALE;
+    const W = item._meshWarpSrcData.width;
+    const H = item._meshWarpSrcData.height;
+    const PW = Math.ceil(W / S);
+    const PH = Math.ceil(H / S);
+    if (preview.width !== PW) preview.width = PW;
+    if (preview.height !== PH) preview.height = PH;
+    const ctx = preview.getContext('2d', { willReadFrequently: false });
+    if (!ctx) return;
+    const src = item._meshWarpSrcData;
+    const dst = ctx.createImageData(PW, PH);
+    const g = item.meshWarpGrid;
+
+    const bary = (px: number, py: number,
+                  ax: number, ay: number, bx: number, by: number,
+                  cx: number, cy: number): [number, number, number] | null => {
+      const dX = px - cx, dY = py - cy;
+      const dX21 = cx - bx, dY12 = by - cy;
+      const D = dY12 * (ax - cx) + dX21 * (ay - cy);
+      if (Math.abs(D) < 1e-10) return null;
+      const s = dY12 * dX + dX21 * dY, t = (cy - ay) * dX + (ax - cx) * dY;
+      const l1 = s / D, l2 = t / D, l3 = 1 - l1 - l2;
+      if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) return null;
+      return [l1, l2, l3];
+    };
+
+    const sample = (sx: number, sy: number): [number, number, number, number] => {
+      const x0 = Math.max(0, Math.min(W - 2, Math.floor(sx)));
+      const y0 = Math.max(0, Math.min(H - 2, Math.floor(sy)));
+      const fx = sx - x0, fy = sy - y0;
+      const i00 = (y0 * W + x0) * 4, i10 = i00 + 4;
+      const i01 = ((y0 + 1) * W + x0) * 4, i11 = i01 + 4;
+      const d = src.data;
+      const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+      return [
+        lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy) | 0,
+        lerp(lerp(d[i00+1], d[i10+1], fx), lerp(d[i01+1], d[i11+1], fx), fy) | 0,
+        lerp(lerp(d[i00+2], d[i10+2], fx), lerp(d[i01+2], d[i11+2], fx), fy) | 0,
+        lerp(lerp(d[i00+3], d[i10+3], fx), lerp(d[i01+3], d[i11+3], fx), fy) | 0,
+      ];
+    };
+
+    for (let oy = 0; oy < PH; oy++) {
+      for (let ox = 0; ox < PW; ox++) {
+        const fdx = (ox + 0.5) * S;
+        const fdy = (oy + 0.5) * S;
+        let sx = fdx, sy = fdy;
+        outer: for (let r = 0; r < g.rows - 1; r++) {
+          for (let c = 0; c < g.cols - 1; c++) {
+            const tl = g.points[r][c], tr = g.points[r][c+1];
+            const br = g.points[r+1][c+1], bl = g.points[r+1][c];
+            const b1 = bary(fdx, fdy, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
+            if (b1) {
+              sx = b1[0]*tl.srcX + b1[1]*tr.srcX + b1[2]*br.srcX;
+              sy = b1[0]*tl.srcY + b1[1]*tr.srcY + b1[2]*br.srcY;
+              break outer;
+            }
+            const b2 = bary(fdx, fdy, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
+            if (b2) {
+              sx = b2[0]*tl.srcX + b2[1]*br.srcX + b2[2]*bl.srcX;
+              sy = b2[0]*tl.srcY + b2[1]*br.srcY + b2[2]*bl.srcY;
+              break outer;
+            }
+          }
+        }
+        const [rv, gv, bv, av] = sample(sx, sy);
+        const idx = (oy * PW + ox) * 4;
+        dst.data[idx] = rv; dst.data[idx+1] = gv; dst.data[idx+2] = bv; dst.data[idx+3] = av;
+      }
+    }
+    ctx.putImageData(dst, 0, 0);
   }
 
   private async applyMeshWarpPixels(item: CanvasItem): Promise<void> {

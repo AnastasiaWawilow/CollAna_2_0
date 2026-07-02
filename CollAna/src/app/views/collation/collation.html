@@ -266,6 +266,15 @@
                     [style.transform]="getZoomTransform(item)"
                     style="transform-origin: top left;"
                   ></canvas>
+                  @if (item.meshWarpMode) {
+                    <canvas
+                      class="mesh-preview-canvas"
+                      [id]="'mesh-preview-' + item.id"
+                      [style.transform]="getZoomTransform(item)"
+                      [style.width.px]="item.width"
+                      [style.height.px]="item.height"
+                    ></canvas>
+                  }
                 </div>
 
                 @if (item.perspectiveMode && item.perspectiveCorners) {
