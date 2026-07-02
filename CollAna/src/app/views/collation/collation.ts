@@ -59,6 +59,7 @@ export interface CanvasItem {
   pdfPageData?: Map<number, ImageData>;
   committedPerspectiveCorners?: PerspectiveCorners;
   committedPerspectiveByPage?: Map<number, PerspectiveCorners>;
+  positionByPage?: Map<number, {posX: number, posY: number}>;
 }
 
 type ViewportPanState = {
@@ -897,6 +898,10 @@ export class Collation implements AfterViewInit, OnDestroy {
         const pdfDoc = await pdfjsLib.getDocument(typedArray).promise;
         const id = 'item-' + (++this.itemCounter);
         const posY = this.getNextYPosition();
+        const positionByPage = new Map<number, {posX: number, posY: number}>();
+        for (let p = 1; p <= pdfDoc.numPages; p++) {
+          positionByPage.set(p, { posX: 0, posY });
+        }
         const item: CanvasItem = {
           id, type: 'pdf', fileName: file.name,
           pdfDoc, currentPage: 1, totalPages: pdfDoc.numPages,
@@ -913,6 +918,7 @@ export class Collation implements AfterViewInit, OnDestroy {
           panY: 0,
           isActive: false,
           effectMode: 'scanRobust',
+          positionByPage,
         };
         this.items.push(item);
         this.setActiveItem(item);
@@ -966,6 +972,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       }
       item.originalImageData = new ImageData(new Uint8ClampedArray(stored.data), stored.width, stored.height);
       item.effectsSupported  = this.canReadImageData(stored.width, stored.height);
+      this.restorePdfPagePosition(item);
       this.updateLayerPreviewFromCanvas(item, canvas);
       if (applyExistingEffects && item.effectsApplied && item.effectsSupported) {
         this.applyEffects(item);
@@ -1000,6 +1007,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       item.wrapperWidth = outputWidth;
       this.resetItemPan(item);
     }
+    this.restorePdfPagePosition(item);
     item.effectsSupported = this.canReadImageData(canvas.width, canvas.height);
 
     if (item.effectsSupported) {
@@ -1025,6 +1033,20 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.scheduleLayerStageUpdate();
   }
 
+  private savePdfPagePosition(item: CanvasItem): void {
+    if (!item.positionByPage) item.positionByPage = new Map();
+    item.positionByPage.set(item.currentPage, { posX: item.posX, posY: item.posY });
+  }
+
+  private restorePdfPagePosition(item: CanvasItem): void {
+    const pos = item.positionByPage?.get(item.currentPage);
+    if (pos) {
+      item.posX = pos.posX;
+      item.posY = pos.posY;
+      this.applyPosition(item);
+    }
+  }
+
   async goToPage(item: CanvasItem, page: number | string): Promise<void> {
     const raw = Number(page);
     if (!Number.isFinite(raw) || raw < 1) return;
@@ -1033,6 +1055,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (this.syncPagesEnabled) {
       await this.syncAllPdfPagesByDelta(p - item.currentPage);
     } else {
+      this.savePdfPagePosition(item);
       item.currentPage = p;
       await this.renderPDFPage(item);
     }
@@ -1043,6 +1066,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       if (this.syncPagesEnabled) {
         await this.syncAllPdfPagesByDelta(-1);
       } else {
+        this.savePdfPagePosition(item);
         item.currentPage--;
         await this.renderPDFPage(item);
       }
@@ -1054,6 +1078,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       if (this.syncPagesEnabled) {
         await this.syncAllPdfPagesByDelta(+1);
       } else {
+        this.savePdfPagePosition(item);
         item.currentPage++;
         await this.renderPDFPage(item);
       }
@@ -1181,6 +1206,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   private async syncAllPdfPagesByDelta(delta: number): Promise<void> {
     const pdfItems = this.items.filter(i => i.type === 'pdf');
+    pdfItems.forEach(i => this.savePdfPagePosition(i));
     await Promise.all(
       pdfItems.map(i => {
         i.currentPage = Math.min(i.totalPages, Math.max(1, i.currentPage + delta));
@@ -1410,9 +1436,9 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   togglePerspective(item: CanvasItem): void {
     if (!item.perspectiveMode) {
-      if (!item.perspectiveCorners) {
-        item.perspectiveCorners = this.initPerspectiveCorners(item);
-      }
+      item.perspectiveCorners = item.committedPerspectiveCorners
+        ? this.clonePerspectiveCorners(item.committedPerspectiveCorners)
+        : this.initPerspectiveCorners(item);
       item.perspectiveMode = true;
     } else {
       item.perspectiveMode = false;
@@ -1421,7 +1447,14 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   resetPerspective(item: CanvasItem): void {
-    item.perspectiveCorners = this.initPerspectiveCorners(item);
+    item.perspectiveCorners = undefined;
+    item.committedPerspectiveCorners = undefined;
+    if (item.type === 'pdf' && item.committedPerspectiveByPage) {
+      item.committedPerspectiveByPage.delete(item.currentPage);
+    }
+    item.perspectiveMode = false;
+    this.refreshLayerPreview(item);
+    this.scheduleLayerStageUpdate();
     this.cdr.detectChanges();
   }
 

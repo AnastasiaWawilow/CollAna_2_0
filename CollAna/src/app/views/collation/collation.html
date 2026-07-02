@@ -70,6 +70,8 @@
               [style.top.px]="item.posY"
               [style.width.px]="(item.wrapperWidth ?? item.width) ?? 600"
               [style.--item-tint]="item.tintColor"
+              [style.zIndex]="item.perspectiveMode ? 1031 : null"
+              [class.perspective-active]="item.perspectiveMode"
               [class.is-active]="item.isActive"
               (mousedown)="bringToFront(item)"
             >
@@ -224,31 +226,31 @@
                     [style.transform]="getZoomTransform(item)"
                     style="transform-origin: top left;"
                   ></canvas>
-
-                  @if (item.perspectiveMode && item.perspectiveCorners) {
-                    <svg class="perspective-overlay" aria-hidden="true">
-                      <polygon
-                        [attr.points]="getPerspectivePolygon(item)"
-                        fill="none"
-                        [attr.stroke]="item.tintColor"
-                        stroke-width="1.5"
-                        stroke-dasharray="6 4"
-                        opacity="0.75"
-                      />
-                    </svg>
-                    @for (handle of getCornerHandles(item); track handle.key) {
-                      <div
-                        class="perspective-handle"
-                        [style.left.px]="handle.x"
-                        [style.top.px]="handle.y"
-                        [style.border-color]="item.tintColor"
-                        [class.is-dragging]="perspHandleDrag?.corner === handle.key && perspHandleDrag?.item === item"
-                        (mousedown)="onPerspectiveHandleDown($event, item, handle.key)"
-                        [attr.title]="handle.key.toUpperCase()"
-                      ></div>
-                    }
-                  }
                 </div>
+
+                @if (item.perspectiveMode && item.perspectiveCorners) {
+                  <svg class="perspective-overlay" aria-hidden="true">
+                    <polygon
+                      [attr.points]="getPerspectivePolygon(item)"
+                      fill="none"
+                      [attr.stroke]="item.tintColor"
+                      stroke-width="1.5"
+                      stroke-dasharray="6 4"
+                      opacity="0.75"
+                    />
+                  </svg>
+                  @for (handle of getCornerHandles(item); track handle.key) {
+                    <div
+                      class="perspective-handle"
+                      [style.left.px]="handle.x"
+                      [style.top.px]="handle.y"
+                      [style.border-color]="item.tintColor"
+                      [class.is-dragging]="perspHandleDrag?.corner === handle.key && perspHandleDrag?.item === item"
+                      (mousedown)="onPerspectiveHandleDown($event, item, handle.key)"
+                      [attr.title]="handle.key.toUpperCase()"
+                    ></div>
+                  }
+                }
               </div>
 
               <!-- Resize handle -->

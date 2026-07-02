@@ -494,6 +494,7 @@
 }
 
 .canvas-item-content {
+  position: relative;
   width: 100%;
   display: flex;
   background: transparent !important;
@@ -504,6 +505,7 @@
 .canvas-viewport {
   position: relative;
   overflow: hidden;
+  clip-path: inset(0);
   cursor: grab;
   user-select: none;
   mix-blend-mode: multiply;
@@ -614,6 +616,11 @@
 
 .canvas-item-wrapper:hover .resize-handle {
   opacity: 1;
+}
+
+.canvas-item-wrapper.perspective-active .resize-handle {
+  pointer-events: none !important;
+  opacity: 0 !important;
 }
 
 .resize-handle::after {
@@ -1128,7 +1135,6 @@
 }
 
 .canvas-viewport.perspective-active {
-  overflow: visible !important;
   cursor: default !important;
 }
 
