@@ -188,7 +188,9 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly VIEWPORT_MARGIN = 80;
   private readonly MESH_ROWS = 5;
   private readonly MESH_COLS = 5;
-  private readonly MESH_PREVIEW_SCALE = 4;
+  private readonly MESH_PREVIEW_SCALE = 1;
+  private readonly MESH_PREVIEW_FINAL_SCALE = 1;
+  private readonly MESH_CELL_FEATHER_PX = 1.5;
   private meshPreviewScheduled = false;
   private readonly EFFECTS_DEBOUNCE_MS = 80;
   private readonly effectsDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -701,7 +703,9 @@ export class Collation implements AfterViewInit, OnDestroy {
   @HostListener('document:mouseup')
   onMouseUp(): void {
     if (this.meshHandleDrag) {
+      const item = this.meshHandleDrag.item;
       this.meshHandleDrag = null;
+      this.renderMeshPreview(item, this.MESH_PREVIEW_FINAL_SCALE);
       this.cdr.detectChanges();
     }
     if (this.perspHandleDrag) {
@@ -1015,13 +1019,14 @@ export class Collation implements AfterViewInit, OnDestroy {
         item.wrapperWidth = stored.width;
         this.resetItemPan(item);
       }
+
+      // Wichtig: gespeicherte Seite ist bereits "final" (inkl. Warp/Effekte),
+      // daher hier KEIN erneutes applyEffects(), sonst wird es heller.
       item.originalImageData = new ImageData(new Uint8ClampedArray(stored.data), stored.width, stored.height);
       item.effectsSupported  = this.canReadImageData(stored.width, stored.height);
+
       this.restorePdfPagePosition(item);
       this.updateLayerPreviewFromCanvas(item, canvas);
-      if (applyExistingEffects && item.effectsApplied && item.effectsSupported) {
-        this.applyEffects(item);
-      }
       this.refreshLayerPreview(item);
       this.cdr.detectChanges();
       this.scheduleLayerStageUpdate();
@@ -1616,6 +1621,34 @@ export class Collation implements AfterViewInit, OnDestroy {
     return { rows, cols, points };
   }
 
+  private fitMeshGridToImage(item: CanvasItem): void {
+    if (!item.meshWarpGrid) return;
+    const W = item.width ?? 0;
+    const H = item.height ?? 0;
+    if (W <= 0 || H <= 0) return;
+
+    const rows = item.meshWarpGrid.rows;
+    const cols = item.meshWarpGrid.cols;
+    const g = item.meshWarpGrid;
+
+    for (let r = 0; r < rows; r++) {
+      const ty = rows > 1 ? r / (rows - 1) : 0;
+      for (let c = 0; c < cols; c++) {
+        const tx = cols > 1 ? c / (cols - 1) : 0;
+        const p = g.points[r][c];
+        p.srcX = tx * W;
+        p.srcY = ty * H;
+
+        // dst proportional mitziehen, damit bestehende Verformung erhalten bleibt
+        // falls dst noch "init-like" ist, entspricht das exakt src.
+        if (!Number.isFinite(p.dstX) || !Number.isFinite(p.dstY)) {
+          p.dstX = p.srcX;
+          p.dstY = p.srcY;
+        }
+      }
+    }
+  }
+
   private cloneMeshGrid(g: MeshGrid): MeshGrid {
     return {
       rows: g.rows, cols: g.cols,
@@ -1633,12 +1666,16 @@ export class Collation implements AfterViewInit, OnDestroy {
           ? this.cloneMeshGrid(committed)
           : this.initMeshGrid(item);
       }
+
+      this.fitMeshGridToImage(item);
+
       const srcCanvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
       const srcCtx = srcCanvas?.getContext('2d', { willReadFrequently: true });
       if (srcCtx && srcCanvas) {
         item._meshWarpSrcData = srcCtx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
       }
       item.meshWarpMode = true;
+      this.scheduleMeshPreview(item);
     } else {
       item.meshWarpMode = false;
       item._meshWarpSrcData = undefined;
@@ -1648,6 +1685,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   resetMeshWarp(item: CanvasItem): void {
     item.meshWarpGrid = this.initMeshGrid(item);
+    this.fitMeshGridToImage(item);
     item.committedMeshWarpGrid = undefined;
     item._meshWarpSrcData = undefined;
     if (item.type === 'pdf' && item.meshWarpByPage) {
@@ -1662,10 +1700,25 @@ export class Collation implements AfterViewInit, OnDestroy {
     await this.applyMeshWarpPixels(item);
     item._meshWarpSrcData = undefined;
     item.committedMeshWarpGrid = this.cloneMeshGrid(item.meshWarpGrid);
+
     if (item.type === 'pdf') {
       if (!item.meshWarpByPage) item.meshWarpByPage = new Map();
       item.meshWarpByPage.set(item.currentPage, this.cloneMeshGrid(item.meshWarpGrid));
+
+      // WICHTIG: finalen Pixelzustand der aktuellen PDF-Seite sichern,
+      // damit er bei Seitenwechsel/Zurückwechseln erhalten bleibt.
+      const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+      const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+      if (canvas && ctx) {
+        if (!item.pdfPageData) item.pdfPageData = new Map<number, ImageData>();
+        const saved = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        item.pdfPageData.set(
+          item.currentPage,
+          new ImageData(new Uint8ClampedArray(saved.data), saved.width, saved.height)
+        );
+      }
     }
+
     item.meshWarpGrid = this.initMeshGrid(item);
     item.meshWarpMode = false;
     this.refreshLayerPreview(item);
@@ -1727,15 +1780,15 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.meshPreviewScheduled = true;
     requestAnimationFrame(() => {
       this.meshPreviewScheduled = false;
-      this.renderMeshPreview(item);
+      this.renderMeshPreview(item, this.MESH_PREVIEW_SCALE);
     });
   }
 
-  private renderMeshPreview(item: CanvasItem): void {
+  private renderMeshPreview(item: CanvasItem, scaleOverride?: number): void {
     if (!item.meshWarpGrid || !item._meshWarpSrcData) return;
     const preview = document.getElementById('mesh-preview-' + item.id) as HTMLCanvasElement | null;
     if (!preview) return;
-    const S = this.MESH_PREVIEW_SCALE;
+    const S = Math.max(1, scaleOverride ?? this.MESH_PREVIEW_SCALE);
     const W = item._meshWarpSrcData.width;
     const H = item._meshWarpSrcData.height;
     const PW = Math.ceil(W / S);
@@ -1744,6 +1797,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (preview.height !== PH) preview.height = PH;
     const ctx = preview.getContext('2d', { willReadFrequently: false });
     if (!ctx) return;
+    ctx.imageSmoothingEnabled = false;
     const src = item._meshWarpSrcData;
     const dst = ctx.createImageData(PW, PH);
     const g = item.meshWarpGrid;
@@ -1762,18 +1816,31 @@ export class Collation implements AfterViewInit, OnDestroy {
     };
 
     const sample = (sx: number, sy: number): [number, number, number, number] => {
-      const x0 = Math.max(0, Math.min(W - 2, Math.floor(sx)));
-      const y0 = Math.max(0, Math.min(H - 2, Math.floor(sy)));
-      const fx = sx - x0, fy = sy - y0;
-      const i00 = (y0 * W + x0) * 4, i10 = i00 + 4;
-      const i01 = ((y0 + 1) * W + x0) * 4, i11 = i01 + 4;
+      // Edge-clamped bilinear (keine erzwungene W-2/H-2 Begrenzung)
+      const x = Math.max(0, Math.min(W - 1, sx));
+      const y = Math.max(0, Math.min(H - 1, sy));
+
+      const x0 = Math.floor(x);
+      const y0 = Math.floor(y);
+      const x1 = Math.min(W - 1, x0 + 1);
+      const y1 = Math.min(H - 1, y0 + 1);
+
+      const fx = x - x0;
+      const fy = y - y0;
+
+      const i00 = (y0 * W + x0) * 4;
+      const i10 = (y0 * W + x1) * 4;
+      const i01 = (y1 * W + x0) * 4;
+      const i11 = (y1 * W + x1) * 4;
+
       const d = src.data;
       const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
       return [
-        lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy) | 0,
-        lerp(lerp(d[i00+1], d[i10+1], fx), lerp(d[i01+1], d[i11+1], fx), fy) | 0,
-        lerp(lerp(d[i00+2], d[i10+2], fx), lerp(d[i01+2], d[i11+2], fx), fy) | 0,
-        lerp(lerp(d[i00+3], d[i10+3], fx), lerp(d[i01+3], d[i11+3], fx), fy) | 0,
+        Math.round(lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy)),
+        Math.round(lerp(lerp(d[i00 + 1], d[i10 + 1], fx), lerp(d[i01 + 1], d[i11 + 1], fx), fy)),
+        Math.round(lerp(lerp(d[i00 + 2], d[i10 + 2], fx), lerp(d[i01 + 2], d[i11 + 2], fx), fy)),
+        Math.round(lerp(lerp(d[i00 + 3], d[i10 + 3], fx), lerp(d[i01 + 3], d[i11 + 3], fx), fy)),
       ];
     };
 
@@ -1819,6 +1886,8 @@ export class Collation implements AfterViewInit, OnDestroy {
     const dst = ctx.createImageData(W, H);
     const g = item.meshWarpGrid;
 
+    dst.data.set(src.data);
+
     const bary = (px: number, py: number,
                   ax: number, ay: number,
                   bx: number, by: number,
@@ -1834,66 +1903,114 @@ export class Collation implements AfterViewInit, OnDestroy {
       return [l1, l2, l3];
     };
 
-    const sample = (sx: number, sy: number): [number, number, number, number] => {
-      const x0 = Math.max(0, Math.min(W - 2, Math.floor(sx)));
-      const y0 = Math.max(0, Math.min(H - 2, Math.floor(sy)));
-      const fx = sx - x0, fy = sy - y0;
+    const sampleBilinear = (sx: number, sy: number): [number, number, number, number] => {
+      const x = Math.max(0, Math.min(W - 1, sx));
+      const y = Math.max(0, Math.min(H - 1, sy));
+
+      const x0 = Math.floor(x);
+      const y0 = Math.floor(y);
+      const x1 = Math.min(W - 1, x0 + 1);
+      const y1 = Math.min(H - 1, y0 + 1);
+
+      const fx = x - x0;
+      const fy = y - y0;
+
       const i00 = (y0 * W + x0) * 4;
-      const i10 = (y0 * W + x0 + 1) * 4;
-      const i01 = ((y0 + 1) * W + x0) * 4;
-      const i11 = ((y0 + 1) * W + x0 + 1) * 4;
+      const i10 = (y0 * W + x1) * 4;
+      const i01 = (y1 * W + x0) * 4;
+      const i11 = (y1 * W + x1) * 4;
+
       const d = src.data;
       const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
       return [
-        Math.round(lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy)),
-        Math.round(lerp(lerp(d[i00+1], d[i10+1], fx), lerp(d[i01+1], d[i11+1], fx), fy)),
-        Math.round(lerp(lerp(d[i00+2], d[i10+2], fx), lerp(d[i01+2], d[i11+2], fx), fy)),
-        Math.round(lerp(lerp(d[i00+3], d[i10+3], fx), lerp(d[i01+3], d[i11+3], fx), fy)),
+        lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy),
+        lerp(lerp(d[i00 + 1], d[i10 + 1], fx), lerp(d[i01 + 1], d[i11 + 1], fx), fy),
+        lerp(lerp(d[i00 + 2], d[i10 + 2], fx), lerp(d[i01 + 2], d[i11 + 2], fx), fy),
+        lerp(lerp(d[i00 + 3], d[i10 + 3], fx), lerp(d[i01 + 3], d[i11 + 3], fx), fy),
       ];
     };
 
+    const min4 = (a: number, b: number, c: number, d: number) => Math.min(a, b, c, d);
+    const max4 = (a: number, b: number, c: number, d: number) => Math.max(a, b, c, d);
+
+    const cellBounds = (r: number, c: number): { minX: number; maxX: number; minY: number; maxY: number } => {
+      const tl = g.points[r][c];
+      const tr = g.points[r][c + 1];
+      const br = g.points[r + 1][c + 1];
+      const bl = g.points[r + 1][c];
+      const minX = Math.max(0, Math.floor(min4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
+      const maxX = Math.min(W - 1, Math.ceil(max4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
+      const minY = Math.max(0, Math.floor(min4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
+      const maxY = Math.min(H - 1, Math.ceil(max4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
+      return { minX, maxX, minY, maxY };
+    };
+
     await new Promise<void>(resolve => setTimeout(() => {
-      for (let oy = 0; oy < H; oy++) {
-        for (let ox = 0; ox < W; ox++) {
-          let mapped = false;
-          outer: for (let r = 0; r < g.rows - 1; r++) {
-            for (let c = 0; c < g.cols - 1; c++) {
-              const tl = g.points[r][c];
-              const tr = g.points[r][c + 1];
-              const br = g.points[r + 1][c + 1];
-              const bl = g.points[r + 1][c];
-              let b = bary(ox, oy, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
-              if (b) {
-                const sx = b[0]*tl.srcX + b[1]*tr.srcX + b[2]*br.srcX;
-                const sy = b[0]*tl.srcY + b[1]*tr.srcY + b[2]*br.srcY;
-                const [rv, gv, bv, av] = sample(sx, sy);
-                const idx = (oy * W + ox) * 4;
-                dst.data[idx] = rv; dst.data[idx+1] = gv; dst.data[idx+2] = bv; dst.data[idx+3] = av;
-                mapped = true; break outer;
+      for (let r = 0; r < g.rows - 1; r++) {
+        for (let c = 0; c < g.cols - 1; c++) {
+          const tl = g.points[r][c];
+          const tr = g.points[r][c + 1];
+          const br = g.points[r + 1][c + 1];
+          const bl = g.points[r + 1][c];
+
+          const { minX, maxX, minY, maxY } = cellBounds(r, c);
+          if (minX > maxX || minY > maxY) continue;
+
+          for (let oy = minY; oy <= maxY; oy++) {
+            for (let ox = minX; ox <= maxX; ox++) {
+              const idx = (oy * W + ox) * 4;
+
+              let sumR = 0;
+              let sumG = 0;
+              let sumB = 0;
+              let sumA = 0;
+              let hit = 0;
+
+              const offsets: [number, number][] = [
+                [-0.25, -0.25],
+                [ 0.25, -0.25],
+                [-0.25,  0.25],
+                [ 0.25,  0.25],
+              ];
+
+              for (const [dx, dy] of offsets) {
+                const px = ox + dx;
+                const py = oy + dy;
+
+                let b = bary(px, py, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
+                if (b) {
+                  const sx = b[0] * tl.srcX + b[1] * tr.srcX + b[2] * br.srcX;
+                  const sy = b[0] * tl.srcY + b[1] * tr.srcY + b[2] * br.srcY;
+                  const [rv, gv, bv, av] = sampleBilinear(sx, sy);
+                  sumR += rv; sumG += gv; sumB += bv; sumA += av;
+                  hit++;
+                  continue;
+                }
+
+                b = bary(px, py, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
+                if (b) {
+                  const sx = b[0] * tl.srcX + b[1] * br.srcX + b[2] * bl.srcX;
+                  const sy = b[0] * tl.srcY + b[1] * br.srcY + b[2] * bl.srcY;
+                  const [rv, gv, bv, av] = sampleBilinear(sx, sy);
+                  sumR += rv; sumG += gv; sumB += bv; sumA += av;
+                  hit++;
+                }
               }
-              b = bary(ox, oy, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
-              if (b) {
-                const sx = b[0]*tl.srcX + b[1]*br.srcX + b[2]*bl.srcX;
-                const sy = b[0]*tl.srcY + b[1]*br.srcY + b[2]*bl.srcY;
-                const [rv, gv, bv, av] = sample(sx, sy);
-                const idx = (oy * W + ox) * 4;
-                dst.data[idx] = rv; dst.data[idx+1] = gv; dst.data[idx+2] = bv; dst.data[idx+3] = av;
-                mapped = true; break outer;
+
+              if (hit > 0) {
+                dst.data[idx] = Math.round(sumR / hit);
+                dst.data[idx + 1] = Math.round(sumG / hit);
+                dst.data[idx + 2] = Math.round(sumB / hit);
+                dst.data[idx + 3] = Math.round(sumA / hit);
               }
             }
           }
-          if (!mapped) {
-            const idx = (oy * W + ox) * 4;
-            dst.data[idx] = src.data[idx];
-            dst.data[idx+1] = src.data[idx+1];
-            dst.data[idx+2] = src.data[idx+2];
-            dst.data[idx+3] = src.data[idx+3];
-          }
         }
       }
+
       ctx.putImageData(dst, 0, 0);
-      item.originalImageData = ctx.getImageData(0, 0, W, H);
-      if (item.effectsApplied) this.applyEffects(item);
+      item.originalImageData = new ImageData(new Uint8ClampedArray(dst.data), W, H);
       resolve();
     }, 0));
   }

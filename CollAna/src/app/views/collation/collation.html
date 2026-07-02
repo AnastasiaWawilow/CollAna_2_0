@@ -258,12 +258,14 @@
                   class="canvas-viewport"
                   [id]="'viewport-' + item.id"
                   [class.perspective-active]="item.perspectiveMode"
+                  [style.mix-blend-mode]="item.meshWarpMode ? 'normal' : 'multiply'"
                   (mousedown)="onViewportMouseDown($event, item)"
                   (wheel)="onZoomWheel($event, item)"
                 >
                   <canvas
                     [id]="item.canvasId"
                     [style.transform]="getZoomTransform(item)"
+                    [style.visibility]="item.meshWarpMode ? 'hidden' : 'visible'"
                     style="transform-origin: top left;"
                   ></canvas>
                   @if (item.meshWarpMode) {
