@@ -1669,11 +1669,13 @@ export class Collation implements AfterViewInit, OnDestroy {
 
       this.fitMeshGridToImage(item);
 
+      // WICHTIG: Preview aus aktuellem sichtbaren Zustand (inkl. Färbung/Effekte)
       const srcCanvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
       const srcCtx = srcCanvas?.getContext('2d', { willReadFrequently: true });
       if (srcCtx && srcCanvas) {
         item._meshWarpSrcData = srcCtx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
       }
+
       item.meshWarpMode = true;
       this.scheduleMeshPreview(item);
     } else {
@@ -1697,7 +1699,10 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   async confirmMeshWarp(item: CanvasItem): Promise<void> {
     if (!item.meshWarpGrid) return;
+
+    // Warp wieder wirklich anwenden
     await this.applyMeshWarpPixels(item);
+
     item._meshWarpSrcData = undefined;
     item.committedMeshWarpGrid = this.cloneMeshGrid(item.meshWarpGrid);
 
@@ -1705,8 +1710,6 @@ export class Collation implements AfterViewInit, OnDestroy {
       if (!item.meshWarpByPage) item.meshWarpByPage = new Map();
       item.meshWarpByPage.set(item.currentPage, this.cloneMeshGrid(item.meshWarpGrid));
 
-      // WICHTIG: finalen Pixelzustand der aktuellen PDF-Seite sichern,
-      // damit er bei Seitenwechsel/Zurückwechseln erhalten bleibt.
       const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
       const ctx = canvas?.getContext('2d', { willReadFrequently: true });
       if (canvas && ctx) {
@@ -1784,49 +1787,60 @@ export class Collation implements AfterViewInit, OnDestroy {
     });
   }
 
-  private renderMeshPreview(item: CanvasItem, scaleOverride?: number): void {
+  private renderMeshPreview(item: CanvasItem, _scaleOverride?: number): void {
     if (!item.meshWarpGrid || !item._meshWarpSrcData) return;
+
     const preview = document.getElementById('mesh-preview-' + item.id) as HTMLCanvasElement | null;
     if (!preview) return;
-    const S = Math.max(1, scaleOverride ?? this.MESH_PREVIEW_SCALE);
-    const W = item._meshWarpSrcData.width;
-    const H = item._meshWarpSrcData.height;
-    const PW = Math.ceil(W / S);
-    const PH = Math.ceil(H / S);
-    if (preview.width !== PW) preview.width = PW;
-    if (preview.height !== PH) preview.height = PH;
-    const ctx = preview.getContext('2d', { willReadFrequently: false });
-    if (!ctx) return;
-    ctx.imageSmoothingEnabled = false;
+
     const src = item._meshWarpSrcData;
-    const dst = ctx.createImageData(PW, PH);
+    const W = src.width;
+    const H = src.height;
+
+    if (preview.width !== W) preview.width = W;
+    if (preview.height !== H) preview.height = H;
+
+    const ctx = preview.getContext('2d', { willReadFrequently: false, alpha: true });
+    if (!ctx) return;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.filter = 'none';
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.clearRect(0, 0, W, H);
+
+    preview.style.opacity = '1';
+    preview.style.mixBlendMode = 'normal';
+    preview.style.filter = 'none';
+
+    const dst = ctx.createImageData(W, H);
     const g = item.meshWarpGrid;
 
-    const bary = (px: number, py: number,
-                  ax: number, ay: number, bx: number, by: number,
-                  cx: number, cy: number): [number, number, number] | null => {
+    const bary = (
+      px: number, py: number,
+      ax: number, ay: number,
+      bx: number, by: number,
+      cx: number, cy: number
+    ): [number, number, number] | null => {
       const dX = px - cx, dY = py - cy;
       const dX21 = cx - bx, dY12 = by - cy;
       const D = dY12 * (ax - cx) + dX21 * (ay - cy);
       if (Math.abs(D) < 1e-10) return null;
-      const s = dY12 * dX + dX21 * dY, t = (cy - ay) * dX + (ax - cx) * dY;
+      const s = dY12 * dX + dX21 * dY;
+      const t = (cy - ay) * dX + (ax - cx) * dY;
       const l1 = s / D, l2 = t / D, l3 = 1 - l1 - l2;
       if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) return null;
       return [l1, l2, l3];
     };
 
     const sample = (sx: number, sy: number): [number, number, number, number] => {
-      // Edge-clamped bilinear (keine erzwungene W-2/H-2 Begrenzung)
       const x = Math.max(0, Math.min(W - 1, sx));
       const y = Math.max(0, Math.min(H - 1, sy));
-
-      const x0 = Math.floor(x);
-      const y0 = Math.floor(y);
-      const x1 = Math.min(W - 1, x0 + 1);
-      const y1 = Math.min(H - 1, y0 + 1);
-
-      const fx = x - x0;
-      const fy = y - y0;
+      const x0 = Math.floor(x), y0 = Math.floor(y);
+      const x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1);
+      const fx = x - x0, fy = y - y0;
 
       const i00 = (y0 * W + x0) * 4;
       const i10 = (y0 * W + x1) * 4;
@@ -1844,34 +1858,49 @@ export class Collation implements AfterViewInit, OnDestroy {
       ];
     };
 
-    for (let oy = 0; oy < PH; oy++) {
-      for (let ox = 0; ox < PW; ox++) {
-        const fdx = (ox + 0.5) * S;
-        const fdy = (oy + 0.5) * S;
-        let sx = fdx, sy = fdy;
-        outer: for (let r = 0; r < g.rows - 1; r++) {
-          for (let c = 0; c < g.cols - 1; c++) {
-            const tl = g.points[r][c], tr = g.points[r][c+1];
-            const br = g.points[r+1][c+1], bl = g.points[r+1][c];
-            const b1 = bary(fdx, fdy, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
-            if (b1) {
-              sx = b1[0]*tl.srcX + b1[1]*tr.srcX + b1[2]*br.srcX;
-              sy = b1[0]*tl.srcY + b1[1]*tr.srcY + b1[2]*br.srcY;
-              break outer;
+    const min4 = (a: number, b: number, c: number, d: number) => Math.min(a, b, c, d);
+    const max4 = (a: number, b: number, c: number, d: number) => Math.max(a, b, c, d);
+
+    // Basis 1:1 kopieren, nur Mesh-Bereich überschreiben
+    dst.data.set(src.data);
+
+    for (let r = 0; r < g.rows - 1; r++) {
+      for (let c = 0; c < g.cols - 1; c++) {
+        const tl = g.points[r][c];
+        const tr = g.points[r][c + 1];
+        const br = g.points[r + 1][c + 1];
+        const bl = g.points[r + 1][c];
+
+        const minX = Math.max(0, Math.floor(min4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
+        const maxX = Math.min(W - 1, Math.ceil(max4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
+        const minY = Math.max(0, Math.floor(min4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
+        const maxY = Math.min(H - 1, Math.ceil(max4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
+
+        for (let oy = minY; oy <= maxY; oy++) {
+          for (let ox = minX; ox <= maxX; ox++) {
+            let b = bary(ox, oy, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
+            if (b) {
+              const sx = b[0] * tl.srcX + b[1] * tr.srcX + b[2] * br.srcX;
+              const sy = b[0] * tl.srcY + b[1] * tr.srcY + b[2] * br.srcY;
+              const [rv, gv, bv, av] = sample(sx, sy);
+              const idx = (oy * W + ox) * 4;
+              dst.data[idx] = rv; dst.data[idx + 1] = gv; dst.data[idx + 2] = bv; dst.data[idx + 3] = av;
+              continue;
             }
-            const b2 = bary(fdx, fdy, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
-            if (b2) {
-              sx = b2[0]*tl.srcX + b2[1]*br.srcX + b2[2]*bl.srcX;
-              sy = b2[0]*tl.srcY + b2[1]*br.srcY + b2[2]*bl.srcY;
-              break outer;
+
+            b = bary(ox, oy, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
+            if (b) {
+              const sx = b[0] * tl.srcX + b[1] * br.srcX + b[2] * bl.srcX;
+              const sy = b[0] * tl.srcY + b[1] * br.srcY + b[2] * bl.srcY;
+              const [rv, gv, bv, av] = sample(sx, sy);
+              const idx = (oy * W + ox) * 4;
+              dst.data[idx] = rv; dst.data[idx + 1] = gv; dst.data[idx + 2] = bv; dst.data[idx + 3] = av;
             }
           }
         }
-        const [rv, gv, bv, av] = sample(sx, sy);
-        const idx = (oy * PW + ox) * 4;
-        dst.data[idx] = rv; dst.data[idx+1] = gv; dst.data[idx+2] = bv; dst.data[idx+3] = av;
       }
     }
+
     ctx.putImageData(dst, 0, 0);
   }
 
@@ -1881,17 +1910,22 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (!canvas) return;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
-    const W = canvas.width, H = canvas.height;
+
+    const W = canvas.width;
+    const H = canvas.height;
     const src = ctx.getImageData(0, 0, W, H);
     const dst = ctx.createImageData(W, H);
     const g = item.meshWarpGrid;
 
+    // Unveränderte Bereiche 1:1 erhalten
     dst.data.set(src.data);
 
-    const bary = (px: number, py: number,
-                  ax: number, ay: number,
-                  bx: number, by: number,
-                  cx: number, cy: number): [number, number, number] | null => {
+    const bary = (
+      px: number, py: number,
+      ax: number, ay: number,
+      bx: number, by: number,
+      cx: number, cy: number
+    ): [number, number, number] | null => {
       const dX = px - cx, dY = py - cy;
       const dX21 = cx - bx, dY12 = by - cy;
       const D = dY12 * (ax - cx) + dX21 * (ay - cy);
@@ -1903,17 +1937,13 @@ export class Collation implements AfterViewInit, OnDestroy {
       return [l1, l2, l3];
     };
 
-    const sampleBilinear = (sx: number, sy: number): [number, number, number, number] => {
+    const sample = (sx: number, sy: number): [number, number, number, number] => {
       const x = Math.max(0, Math.min(W - 1, sx));
       const y = Math.max(0, Math.min(H - 1, sy));
 
-      const x0 = Math.floor(x);
-      const y0 = Math.floor(y);
-      const x1 = Math.min(W - 1, x0 + 1);
-      const y1 = Math.min(H - 1, y0 + 1);
-
-      const fx = x - x0;
-      const fy = y - y0;
+      const x0 = Math.floor(x), y0 = Math.floor(y);
+      const x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1);
+      const fx = x - x0, fy = y - y0;
 
       const i00 = (y0 * W + x0) * 4;
       const i10 = (y0 * W + x1) * 4;
@@ -1924,27 +1954,15 @@ export class Collation implements AfterViewInit, OnDestroy {
       const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
       return [
-        lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy),
-        lerp(lerp(d[i00 + 1], d[i10 + 1], fx), lerp(d[i01 + 1], d[i11 + 1], fx), fy),
-        lerp(lerp(d[i00 + 2], d[i10 + 2], fx), lerp(d[i01 + 2], d[i11 + 2], fx), fy),
-        lerp(lerp(d[i00 + 3], d[i10 + 3], fx), lerp(d[i01 + 3], d[i11 + 3], fx), fy),
+        Math.round(lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy)),
+        Math.round(lerp(lerp(d[i00 + 1], d[i10 + 1], fx), lerp(d[i01 + 1], d[i11 + 1], fx), fy)),
+        Math.round(lerp(lerp(d[i00 + 2], d[i10 + 2], fx), lerp(d[i01 + 2], d[i11 + 2], fx), fy)),
+        Math.round(lerp(lerp(d[i00 + 3], d[i10 + 3], fx), lerp(d[i01 + 3], d[i11 + 3], fx), fy)),
       ];
     };
 
     const min4 = (a: number, b: number, c: number, d: number) => Math.min(a, b, c, d);
     const max4 = (a: number, b: number, c: number, d: number) => Math.max(a, b, c, d);
-
-    const cellBounds = (r: number, c: number): { minX: number; maxX: number; minY: number; maxY: number } => {
-      const tl = g.points[r][c];
-      const tr = g.points[r][c + 1];
-      const br = g.points[r + 1][c + 1];
-      const bl = g.points[r + 1][c];
-      const minX = Math.max(0, Math.floor(min4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
-      const maxX = Math.min(W - 1, Math.ceil(max4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
-      const minY = Math.max(0, Math.floor(min4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
-      const maxY = Math.min(H - 1, Math.ceil(max4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
-      return { minX, maxX, minY, maxY };
-    };
 
     await new Promise<void>(resolve => setTimeout(() => {
       for (let r = 0; r < g.rows - 1; r++) {
@@ -1954,55 +1972,36 @@ export class Collation implements AfterViewInit, OnDestroy {
           const br = g.points[r + 1][c + 1];
           const bl = g.points[r + 1][c];
 
-          const { minX, maxX, minY, maxY } = cellBounds(r, c);
-          if (minX > maxX || minY > maxY) continue;
+          const minX = Math.max(0, Math.floor(min4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
+          const maxX = Math.min(W - 1, Math.ceil(max4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
+          const minY = Math.max(0, Math.floor(min4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
+          const maxY = Math.min(H - 1, Math.ceil(max4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
 
           for (let oy = minY; oy <= maxY; oy++) {
             for (let ox = minX; ox <= maxX; ox++) {
-              const idx = (oy * W + ox) * 4;
-
-              let sumR = 0;
-              let sumG = 0;
-              let sumB = 0;
-              let sumA = 0;
-              let hit = 0;
-
-              const offsets: [number, number][] = [
-                [-0.25, -0.25],
-                [ 0.25, -0.25],
-                [-0.25,  0.25],
-                [ 0.25,  0.25],
-              ];
-
-              for (const [dx, dy] of offsets) {
-                const px = ox + dx;
-                const py = oy + dy;
-
-                let b = bary(px, py, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
-                if (b) {
-                  const sx = b[0] * tl.srcX + b[1] * tr.srcX + b[2] * br.srcX;
-                  const sy = b[0] * tl.srcY + b[1] * tr.srcY + b[2] * br.srcY;
-                  const [rv, gv, bv, av] = sampleBilinear(sx, sy);
-                  sumR += rv; sumG += gv; sumB += bv; sumA += av;
-                  hit++;
-                  continue;
-                }
-
-                b = bary(px, py, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
-                if (b) {
-                  const sx = b[0] * tl.srcX + b[1] * br.srcX + b[2] * bl.srcX;
-                  const sy = b[0] * tl.srcY + b[1] * br.srcY + b[2] * bl.srcY;
-                  const [rv, gv, bv, av] = sampleBilinear(sx, sy);
-                  sumR += rv; sumG += gv; sumB += bv; sumA += av;
-                  hit++;
-                }
+              let b = bary(ox, oy, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
+              if (b) {
+                const sx = b[0] * tl.srcX + b[1] * tr.srcX + b[2] * br.srcX;
+                const sy = b[0] * tl.srcY + b[1] * tr.srcY + b[2] * br.srcY;
+                const [rv, gv, bv, av] = sample(sx, sy);
+                const idx = (oy * W + ox) * 4;
+                dst.data[idx] = rv;
+                dst.data[idx + 1] = gv;
+                dst.data[idx + 2] = bv;
+                dst.data[idx + 3] = av;
+                continue;
               }
 
-              if (hit > 0) {
-                dst.data[idx] = Math.round(sumR / hit);
-                dst.data[idx + 1] = Math.round(sumG / hit);
-                dst.data[idx + 2] = Math.round(sumB / hit);
-                dst.data[idx + 3] = Math.round(sumA / hit);
+              b = bary(ox, oy, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
+              if (b) {
+                const sx = b[0] * tl.srcX + b[1] * br.srcX + b[2] * bl.srcX;
+                const sy = b[0] * tl.srcY + b[1] * br.srcY + b[2] * bl.srcY;
+                const [rv, gv, bv, av] = sample(sx, sy);
+                const idx = (oy * W + ox) * 4;
+                dst.data[idx] = rv;
+                dst.data[idx + 1] = gv;
+                dst.data[idx + 2] = bv;
+                dst.data[idx + 3] = av;
               }
             }
           }
@@ -2010,7 +2009,10 @@ export class Collation implements AfterViewInit, OnDestroy {
       }
 
       ctx.putImageData(dst, 0, 0);
+
+      // Wichtig: als neuer Basiszustand speichern, aber Effekte NICHT nochmal anwenden
       item.originalImageData = new ImageData(new Uint8ClampedArray(dst.data), W, H);
+
       resolve();
     }, 0));
   }

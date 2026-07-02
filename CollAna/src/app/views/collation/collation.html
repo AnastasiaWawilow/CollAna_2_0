@@ -258,7 +258,7 @@
                   class="canvas-viewport"
                   [id]="'viewport-' + item.id"
                   [class.perspective-active]="item.perspectiveMode"
-                  [style.mix-blend-mode]="item.meshWarpMode ? 'normal' : 'multiply'"
+                  [class.mesh-active]="item.meshWarpMode"
                   (mousedown)="onViewportMouseDown($event, item)"
                   (wheel)="onZoomWheel($event, item)"
                 >
@@ -272,6 +272,7 @@
                     <canvas
                       class="mesh-preview-canvas"
                       [id]="'mesh-preview-' + item.id"
+                      [style.display]="'block'"
                       [style.transform]="getZoomTransform(item)"
                       [style.width.px]="item.width"
                       [style.height.px]="item.height"

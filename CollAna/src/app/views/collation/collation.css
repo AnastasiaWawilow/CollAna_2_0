@@ -508,7 +508,12 @@
   clip-path: inset(0);
   cursor: grab;
   user-select: none;
-  mix-blend-mode: multiply;
+  mix-blend-mode: normal !important;
+}
+
+.canvas-viewport.mesh-active {
+  mix-blend-mode: normal !important;
+  isolation: isolate;
 }
 
 .canvas-viewport:active {
@@ -1260,4 +1265,7 @@
   transform-origin: top left;
   pointer-events: none;
   image-rendering: auto;
+  mix-blend-mode: normal !important;
+  opacity: 1 !important;
+  filter: none !important;
 }
