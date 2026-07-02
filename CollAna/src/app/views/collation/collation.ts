@@ -2067,6 +2067,72 @@ export class Collation implements AfterViewInit, OnDestroy {
     }, 0));
   }
 
+  async restoreOriginalImage(item: CanvasItem): Promise<void> {
+    item.perspectiveMode = false;
+    item.meshWarpMode = false;
+    item.perspectiveCorners = undefined;
+    item.committedPerspectiveCorners = undefined;
+    item._meshWarpSrcData = undefined;
+    item.meshWarpGrid = this.initMeshGrid(item);
+
+    if (item.type === 'pdf') {
+      item.committedPerspectiveByPage?.delete(item.currentPage);
+      item.meshWarpByPage?.delete(item.currentPage);
+      item.pdfPageData?.delete(item.currentPage);
+
+      // Seite neu laden (roh), danach Effekte neu bestimmen und anwenden
+      await this.renderPDFPage(item, false);
+
+      const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+      const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+      if (canvas && ctx && this.canReadImageData(canvas.width, canvas.height)) {
+        const fresh = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        item.originalImageData = fresh;
+        item.effectMode = this.detectRecommendedEffectMode(fresh);
+        item.whiteThreshold = this.computeOtsuThreshold(fresh);
+        item.tintStrength = 0;
+        item.pixelOpacity = 200;
+        item.effectsApplied = true;
+        this.applyEffects(item);
+      }
+    } else {
+      item.committedMeshWarpGrid = undefined;
+
+      const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+      const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+      if (canvas && ctx && item.src) {
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('Image reload failed'));
+          img.src = item.src!;
+        });
+
+        const w = item.width ?? img.naturalWidth;
+        const h = item.height ?? img.naturalHeight;
+        canvas.width = w;
+        canvas.height = h;
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+
+        if (this.canReadImageData(w, h)) {
+          const fresh = ctx.getImageData(0, 0, w, h);
+          item.originalImageData = fresh;
+          item.effectMode = this.detectRecommendedEffectMode(fresh);
+          item.whiteThreshold = this.computeOtsuThreshold(fresh);
+          item.tintStrength = 0;
+          item.pixelOpacity = 200;
+          item.effectsApplied = true;
+          this.applyEffects(item);
+        }
+      }
+    }
+
+    this.refreshLayerPreview(item);
+    this.scheduleLayerStageUpdate();
+    this.cdr.detectChanges();
+  }
+
   exportAsImageProject(): void {}
   async exportAsPDF(): Promise<void> {
     if (!this.items.length) {

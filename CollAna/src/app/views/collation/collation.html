@@ -187,17 +187,6 @@
                       @if (item.perspectiveMode) {
                         <button
                           type="button"
-                          class="persp-btn"
-                          (click)="resetPerspective(item)"
-                          title="Ecken zurücksetzen"
-                        >
-                          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M2 6.5a4.5 4.5 0 1 1 .9 2.7"/>
-                            <polyline points="2,3.5 2,7 5.5,7"/>
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
                           class="persp-btn persp-btn--confirm"
                           (click)="confirmPerspective(item)"
                           title="Transformation übernehmen"
@@ -227,17 +216,6 @@
                       @if (item.meshWarpMode) {
                         <button
                           type="button"
-                          class="mesh-btn"
-                          (click)="resetMeshWarp(item)"
-                          title="Mesh zurücksetzen"
-                        >
-                          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M2 6.5a4.5 4.5 0 1 1 .9 2.7"/>
-                            <polyline points="2,3.5 2,7 5.5,7"/>
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
                           class="mesh-btn mesh-btn--confirm"
                           (click)="confirmMeshWarp(item)"
                           title="Mesh-Warp übernehmen"
@@ -248,6 +226,16 @@
                         </button>
                       }
                     </div>
+
+                    <button
+                      type="button"
+                      class="btn-restore"
+                      (click)="restoreOriginalImage(item)"
+                      (mousedown)="$event.stopPropagation()"
+                      title="Originalbild wiederherstellen"
+                    >
+                      <i class="fa fa-rotate-left"></i>
+                    </button>
 
                 <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Remove">&times;</button>
               </div>

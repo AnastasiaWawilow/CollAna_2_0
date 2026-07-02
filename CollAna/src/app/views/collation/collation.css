@@ -308,6 +308,31 @@
   color: #e88;
 }
 
+.btn-restore {
+  height: 26px;
+  min-width: 26px;
+  padding: 0;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid rgba(214, 194, 122, 0.3);
+  border-radius: 4px;
+  color: rgba(214, 194, 122, 0.8);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  flex: 0 0 26px;
+  line-height: 1;
+  font-size: 0.85rem;
+}
+
+.btn-restore:hover {
+  border-color: rgba(214, 194, 122, 0.6);
+  color: rgba(214, 194, 122, 1);
+  background: rgba(214, 194, 122, 0.1);
+}
+
 /* ===== PDF-STEUERELEMENTE ===== */
 .pdf-controls {
   display: flex;
