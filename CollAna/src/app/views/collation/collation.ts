@@ -1097,42 +1097,61 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
   }
 
-  async goToPage(item: CanvasItem, page: number | string): Promise<void> {
-    const raw = Number(page);
-    if (!Number.isFinite(raw) || raw < 1) return;
-    const p = Math.min(Math.round(raw), item.totalPages);
-    if (p === item.currentPage) return;
-    if (this.syncPagesEnabled) {
-      await this.syncAllPdfPagesByDelta(p - item.currentPage);
-    } else {
-      this.savePdfPagePosition(item);
-      item.currentPage = p;
-      await this.renderPDFPage(item);
-    }
+  private async setPdfPageAndRender(item: CanvasItem, targetPage: number): Promise<void> {
+    if (item.type !== 'pdf') return;
+    const clamped = Math.max(1, Math.min(item.totalPages, Math.trunc(targetPage)));
+    if (clamped === item.currentPage) return;
+
+    item.currentPage = clamped;
+    await this.renderPDFPage(item);
+    this.refreshMeshPreviewForCurrentPdfPage(item);
   }
 
   async prevPage(item: CanvasItem): Promise<void> {
-    if (item.currentPage > 1) {
-      if (this.syncPagesEnabled) {
-        await this.syncAllPdfPagesByDelta(-1);
-      } else {
-        this.savePdfPagePosition(item);
-        item.currentPage--;
-        await this.renderPDFPage(item);
-      }
+    if (item.type !== 'pdf' || item.currentPage <= 1) return;
+    const target = item.currentPage - 1;
+
+    if (this.syncPagesEnabled) {
+      const pdfItems = this.items.filter(it => it.type === 'pdf');
+      await Promise.all(pdfItems.map(it => this.setPdfPageAndRender(it, target)));
+      this.cdr.detectChanges();
+      return;
     }
+
+    await this.setPdfPageAndRender(item, target);
+    this.cdr.detectChanges();
   }
 
   async nextPage(item: CanvasItem): Promise<void> {
-    if (item.currentPage < item.totalPages) {
-      if (this.syncPagesEnabled) {
-        await this.syncAllPdfPagesByDelta(+1);
-      } else {
-        this.savePdfPagePosition(item);
-        item.currentPage++;
-        await this.renderPDFPage(item);
-      }
+    if (item.type !== 'pdf' || item.currentPage >= item.totalPages) return;
+    const target = item.currentPage + 1;
+
+    if (this.syncPagesEnabled) {
+      const pdfItems = this.items.filter(it => it.type === 'pdf');
+      await Promise.all(pdfItems.map(it => this.setPdfPageAndRender(it, target)));
+      this.cdr.detectChanges();
+      return;
     }
+
+    await this.setPdfPageAndRender(item, target);
+    this.cdr.detectChanges();
+  }
+
+  async goToPage(item: CanvasItem, rawValue: string | number): Promise<void> {
+    if (item.type !== 'pdf') return;
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed)) return;
+    const target = Math.trunc(parsed);
+
+    if (this.syncPagesEnabled) {
+      const pdfItems = this.items.filter(it => it.type === 'pdf');
+      await Promise.all(pdfItems.map(it => this.setPdfPageAndRender(it, target)));
+      this.cdr.detectChanges();
+      return;
+    }
+
+    await this.setPdfPageAndRender(item, target);
+    this.cdr.detectChanges();
   }
 
   removeItem(item: CanvasItem): void {
@@ -1785,6 +1804,22 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.meshPreviewScheduled = false;
       this.renderMeshPreview(item, this.MESH_PREVIEW_SCALE);
     });
+  }
+
+  private refreshMeshPreviewForCurrentPdfPage(item: CanvasItem): void {
+    if (!item || item.type !== 'pdf' || !item.meshWarpMode) return;
+
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!canvas || !ctx || canvas.width <= 0 || canvas.height <= 0) return;
+
+    item._meshWarpSrcData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+    const savedGrid = item.meshWarpByPage?.get(item.currentPage);
+    item.meshWarpGrid = savedGrid ? this.cloneMeshGrid(savedGrid) : this.initMeshGrid(item);
+    this.fitMeshGridToImage(item);
+
+    this.scheduleMeshPreview(item);
   }
 
   private renderMeshPreview(item: CanvasItem, _scaleOverride?: number): void {
