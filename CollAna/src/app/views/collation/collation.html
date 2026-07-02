@@ -259,7 +259,7 @@
                   [id]="'viewport-' + item.id"
                   [class.perspective-active]="item.perspectiveMode"
                   [class.mesh-active]="item.meshWarpMode"
-                  (mousedown)="onViewportMouseDown($event, item)"
+                  (mousedown)="!item.meshWarpMode && onViewportMouseDown($event, item)"
                   (wheel)="onZoomWheel($event, item)"
                 >
                   <canvas
@@ -329,7 +329,12 @@
               </div>
 
               <!-- Resize handle -->
-              <div class="resize-handle" (mousedown)="onResizeStart($event, item)"></div>
+              <div
+                class="resize-handle"
+                [style.pointerEvents]="item.meshWarpMode ? 'none' : 'all'"
+                [style.opacity]="item.meshWarpMode ? '0' : null"
+                (mousedown)="!item.meshWarpMode && onResizeStart($event, item)"
+              ></div>
 
             </div>
           }

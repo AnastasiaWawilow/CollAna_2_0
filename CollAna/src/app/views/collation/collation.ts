@@ -563,12 +563,22 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   onDragStart(event: MouseEvent, item: CanvasItem): void {
+    if (item.meshWarpMode) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     event.preventDefault();
     this.setActiveItem(item);
     this.beginItemDrag(event, item);
   }
 
   onViewportMouseDown(event: MouseEvent, item: CanvasItem): void {
+    if (item.meshWarpMode) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (event.button !== 0) return;
     if (item.perspectiveMode) return;
     const viewport = event.currentTarget as HTMLElement;
@@ -745,6 +755,11 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   onResizeStart(event: MouseEvent, item: CanvasItem): void {
+    if (item.meshWarpMode) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     this.resizingItem = item;
