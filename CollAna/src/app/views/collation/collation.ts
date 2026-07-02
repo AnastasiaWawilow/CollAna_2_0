@@ -1005,6 +1005,11 @@ export class Collation implements AfterViewInit, OnDestroy {
   async renderPDFPage(item: CanvasItem, applyExistingEffects = true): Promise<void> {
     const isFirstRender = item.panX === undefined;
     const page = await item.pdfDoc.getPage(item.currentPage);
+
+    // Stelle sicher: rendern verändert posX/posY nie
+    const fixedPosX = item.posX;
+    const fixedPosY = item.posY;
+
     const baseViewport = page.getViewport({ scale: 1 });
     const availableWidth = this.getAvailableCanvasWidth();
     const desiredWidth = Math.min(
@@ -1041,6 +1046,9 @@ export class Collation implements AfterViewInit, OnDestroy {
       item.effectsSupported  = this.canReadImageData(stored.width, stored.height);
 
       this.restorePdfPagePosition(item);
+      item.posX = fixedPosX;
+      item.posY = fixedPosY;
+      this.applyPosition(item);
       this.updateLayerPreviewFromCanvas(item, canvas);
       this.refreshLayerPreview(item);
       this.cdr.detectChanges();
@@ -1073,6 +1081,9 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.resetItemPan(item);
     }
     this.restorePdfPagePosition(item);
+    item.posX = fixedPosX;
+    item.posY = fixedPosY;
+    this.applyPosition(item);
     item.effectsSupported = this.canReadImageData(canvas.width, canvas.height);
 
     if (item.effectsSupported) {
@@ -1099,17 +1110,13 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   private savePdfPagePosition(item: CanvasItem): void {
-    if (!item.positionByPage) item.positionByPage = new Map();
-    item.positionByPage.set(item.currentPage, { posX: item.posX, posY: item.posY });
+    // Position NICHT mehr seitenabhängig speichern,
+    // damit sie bei Sync/Confirm stabil bleibt.
   }
 
   private restorePdfPagePosition(item: CanvasItem): void {
-    const pos = item.positionByPage?.get(item.currentPage);
-    if (pos) {
-      item.posX = pos.posX;
-      item.posY = pos.posY;
-      this.applyPosition(item);
-    }
+    // Keine automatische Positionswiederherstellung pro Seite.
+    // User-Position bleibt immer wie gesetzt.
   }
 
   private async setPdfPageAndRender(item: CanvasItem, targetPage: number): Promise<void> {
