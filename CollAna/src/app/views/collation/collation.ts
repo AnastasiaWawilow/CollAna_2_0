@@ -24,6 +24,15 @@ export interface PerspectiveCorners {
   bl: { x: number; y: number };
 }
 
+export interface MeshPoint {
+  srcX: number; srcY: number;
+  dstX: number; dstY: number;
+}
+export interface MeshGrid {
+  rows: number; cols: number;
+  points: MeshPoint[][];
+}
+
 export interface CanvasItem {
   id: string;
   type: 'image' | 'pdf';
@@ -60,6 +69,10 @@ export interface CanvasItem {
   committedPerspectiveCorners?: PerspectiveCorners;
   committedPerspectiveByPage?: Map<number, PerspectiveCorners>;
   positionByPage?: Map<number, {posX: number, posY: number}>;
+  meshWarpMode?: boolean;
+  meshWarpGrid?: MeshGrid;
+  committedMeshWarpGrid?: MeshGrid;
+  meshWarpByPage?: Map<number, MeshGrid>;
 }
 
 type ViewportPanState = {
@@ -136,6 +149,18 @@ export class Collation implements AfterViewInit, OnDestroy {
     corner: keyof PerspectiveCorners;
     viewport: HTMLElement;
   } | null = null;
+
+  meshHandleDrag: {
+    item: CanvasItem;
+    row: number;
+    col: number;
+    viewport: HTMLElement;
+    startMouseX: number;
+    startMouseY: number;
+    startDstX: number;
+    startDstY: number;
+  } | null = null;
+
   readonly LAYER_SCALE = 8;
 
   layerStageWidth = 480;
@@ -160,6 +185,8 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly MAX_CANVAS_DIM = 8192;
   private readonly CANVAS_SIDE_PADDING = 32;
   private readonly VIEWPORT_MARGIN = 80;
+  private readonly MESH_ROWS = 5;
+  private readonly MESH_COLS = 5;
   private readonly EFFECTS_DEBOUNCE_MS = 80;
   private readonly effectsDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -598,6 +625,17 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mousemove', ['$event'])
   onMouseMove(event: MouseEvent): void {
+    if (this.meshHandleDrag) {
+      event.preventDefault();
+      const { item, row, col, viewport, startMouseX, startMouseY, startDstX, startDstY } = this.meshHandleDrag;
+      if (item.meshWarpGrid) {
+        const zoom = this.getZoomScale(item);
+        item.meshWarpGrid.points[row][col].dstX = startDstX + (event.clientX - startMouseX) / zoom;
+        item.meshWarpGrid.points[row][col].dstY = startDstY + (event.clientY - startMouseY) / zoom;
+        this.cdr.detectChanges();
+      }
+      return;
+    }
     if (this.perspHandleDrag) {
       event.preventDefault();
       const { item, corner, viewport } = this.perspHandleDrag;
@@ -659,6 +697,10 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mouseup')
   onMouseUp(): void {
+    if (this.meshHandleDrag) {
+      this.meshHandleDrag = null;
+      this.cdr.detectChanges();
+    }
     if (this.perspHandleDrag) {
       this.perspHandleDrag = null;
       this.cdr.detectChanges();
@@ -1549,6 +1591,213 @@ export class Collation implements AfterViewInit, OnDestroy {
       `0,0,1,0,` +
       `${h[2]},${h[5]},0,${h[8]})`
     );
+  }
+
+  // ===== MESH WARP =====
+
+  private initMeshGrid(item: CanvasItem): MeshGrid {
+    const W = item.width ?? 600;
+    const H = item.height ?? 800;
+    const rows = this.MESH_ROWS;
+    const cols = this.MESH_COLS;
+    const points: MeshPoint[][] = [];
+    for (let r = 0; r < rows; r++) {
+      const row: MeshPoint[] = [];
+      for (let c = 0; c < cols; c++) {
+        const x = c * (W / (cols - 1));
+        const y = r * (H / (rows - 1));
+        row.push({ srcX: x, srcY: y, dstX: x, dstY: y });
+      }
+      points.push(row);
+    }
+    return { rows, cols, points };
+  }
+
+  private cloneMeshGrid(g: MeshGrid): MeshGrid {
+    return {
+      rows: g.rows, cols: g.cols,
+      points: g.points.map(row => row.map(p => ({ ...p }))),
+    };
+  }
+
+  toggleMeshWarp(item: CanvasItem): void {
+    if (!item.meshWarpMode) {
+      if (!item.meshWarpGrid) {
+        const committed = item.type === 'pdf'
+          ? item.meshWarpByPage?.get(item.currentPage)
+          : item.committedMeshWarpGrid;
+        item.meshWarpGrid = committed
+          ? this.cloneMeshGrid(committed)
+          : this.initMeshGrid(item);
+      }
+      item.meshWarpMode = true;
+    } else {
+      item.meshWarpMode = false;
+    }
+    this.cdr.detectChanges();
+  }
+
+  resetMeshWarp(item: CanvasItem): void {
+    item.meshWarpGrid = this.initMeshGrid(item);
+    item.committedMeshWarpGrid = undefined;
+    if (item.type === 'pdf' && item.meshWarpByPage) {
+      item.meshWarpByPage.delete(item.currentPage);
+    }
+    item.meshWarpMode = false;
+    this.cdr.detectChanges();
+  }
+
+  async confirmMeshWarp(item: CanvasItem): Promise<void> {
+    if (!item.meshWarpGrid) return;
+    await this.applyMeshWarpPixels(item);
+    item.committedMeshWarpGrid = this.cloneMeshGrid(item.meshWarpGrid);
+    if (item.type === 'pdf') {
+      if (!item.meshWarpByPage) item.meshWarpByPage = new Map();
+      item.meshWarpByPage.set(item.currentPage, this.cloneMeshGrid(item.meshWarpGrid));
+    }
+    item.meshWarpGrid = this.initMeshGrid(item);
+    item.meshWarpMode = false;
+    this.refreshLayerPreview(item);
+    this.scheduleLayerStageUpdate();
+    this.cdr.detectChanges();
+  }
+
+  getMeshHandles(item: CanvasItem): { row: number; col: number; x: number; y: number }[] {
+    if (!item.meshWarpGrid) return [];
+    const zoom = this.getZoomScale(item);
+    const px = item.panX ?? 0;
+    const py = item.panY ?? 0;
+    const handles: { row: number; col: number; x: number; y: number }[] = [];
+    for (let r = 0; r < item.meshWarpGrid.rows; r++) {
+      for (let c = 0; c < item.meshWarpGrid.cols; c++) {
+        const p = item.meshWarpGrid.points[r][c];
+        handles.push({ row: r, col: c, x: px + p.dstX * zoom, y: py + p.dstY * zoom });
+      }
+    }
+    return handles;
+  }
+
+  getMeshGridLines(item: CanvasItem): string[] {
+    if (!item.meshWarpGrid) return [];
+    const zoom = this.getZoomScale(item);
+    const px = item.panX ?? 0;
+    const py = item.panY ?? 0;
+    const lines: string[] = [];
+    const g = item.meshWarpGrid;
+    for (let r = 0; r < g.rows; r++) {
+      const pts = g.points[r].map(p => `${px + p.dstX * zoom},${py + p.dstY * zoom}`).join(' ');
+      lines.push(pts);
+    }
+    for (let c = 0; c < g.cols; c++) {
+      const pts = g.points.map(row => `${px + row[c].dstX * zoom},${py + row[c].dstY * zoom}`).join(' ');
+      lines.push(pts);
+    }
+    return lines;
+  }
+
+  onMeshHandleDown(event: MouseEvent, item: CanvasItem, row: number, col: number): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const viewport = this.getViewportEl(item);
+    if (!viewport || !item.meshWarpGrid) return;
+    const p = item.meshWarpGrid.points[row][col];
+    this.meshHandleDrag = {
+      item, row, col, viewport,
+      startMouseX: event.clientX,
+      startMouseY: event.clientY,
+      startDstX: p.dstX,
+      startDstY: p.dstY,
+    };
+  }
+
+  private async applyMeshWarpPixels(item: CanvasItem): Promise<void> {
+    if (!item.meshWarpGrid) return;
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    const W = canvas.width, H = canvas.height;
+    const src = ctx.getImageData(0, 0, W, H);
+    const dst = ctx.createImageData(W, H);
+    const g = item.meshWarpGrid;
+
+    const bary = (px: number, py: number,
+                  ax: number, ay: number,
+                  bx: number, by: number,
+                  cx: number, cy: number): [number, number, number] | null => {
+      const dX = px - cx, dY = py - cy;
+      const dX21 = cx - bx, dY12 = by - cy;
+      const D = dY12 * (ax - cx) + dX21 * (ay - cy);
+      if (Math.abs(D) < 1e-10) return null;
+      const s = dY12 * dX + dX21 * dY;
+      const t = (cy - ay) * dX + (ax - cx) * dY;
+      const l1 = s / D, l2 = t / D, l3 = 1 - l1 - l2;
+      if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) return null;
+      return [l1, l2, l3];
+    };
+
+    const sample = (sx: number, sy: number): [number, number, number, number] => {
+      const x0 = Math.max(0, Math.min(W - 2, Math.floor(sx)));
+      const y0 = Math.max(0, Math.min(H - 2, Math.floor(sy)));
+      const fx = sx - x0, fy = sy - y0;
+      const i00 = (y0 * W + x0) * 4;
+      const i10 = (y0 * W + x0 + 1) * 4;
+      const i01 = ((y0 + 1) * W + x0) * 4;
+      const i11 = ((y0 + 1) * W + x0 + 1) * 4;
+      const d = src.data;
+      const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+      return [
+        Math.round(lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy)),
+        Math.round(lerp(lerp(d[i00+1], d[i10+1], fx), lerp(d[i01+1], d[i11+1], fx), fy)),
+        Math.round(lerp(lerp(d[i00+2], d[i10+2], fx), lerp(d[i01+2], d[i11+2], fx), fy)),
+        Math.round(lerp(lerp(d[i00+3], d[i10+3], fx), lerp(d[i01+3], d[i11+3], fx), fy)),
+      ];
+    };
+
+    await new Promise<void>(resolve => setTimeout(() => {
+      for (let oy = 0; oy < H; oy++) {
+        for (let ox = 0; ox < W; ox++) {
+          let mapped = false;
+          outer: for (let r = 0; r < g.rows - 1; r++) {
+            for (let c = 0; c < g.cols - 1; c++) {
+              const tl = g.points[r][c];
+              const tr = g.points[r][c + 1];
+              const br = g.points[r + 1][c + 1];
+              const bl = g.points[r + 1][c];
+              let b = bary(ox, oy, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
+              if (b) {
+                const sx = b[0]*tl.srcX + b[1]*tr.srcX + b[2]*br.srcX;
+                const sy = b[0]*tl.srcY + b[1]*tr.srcY + b[2]*br.srcY;
+                const [rv, gv, bv, av] = sample(sx, sy);
+                const idx = (oy * W + ox) * 4;
+                dst.data[idx] = rv; dst.data[idx+1] = gv; dst.data[idx+2] = bv; dst.data[idx+3] = av;
+                mapped = true; break outer;
+              }
+              b = bary(ox, oy, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
+              if (b) {
+                const sx = b[0]*tl.srcX + b[1]*br.srcX + b[2]*bl.srcX;
+                const sy = b[0]*tl.srcY + b[1]*br.srcY + b[2]*bl.srcY;
+                const [rv, gv, bv, av] = sample(sx, sy);
+                const idx = (oy * W + ox) * 4;
+                dst.data[idx] = rv; dst.data[idx+1] = gv; dst.data[idx+2] = bv; dst.data[idx+3] = av;
+                mapped = true; break outer;
+              }
+            }
+          }
+          if (!mapped) {
+            const idx = (oy * W + ox) * 4;
+            dst.data[idx] = src.data[idx];
+            dst.data[idx+1] = src.data[idx+1];
+            dst.data[idx+2] = src.data[idx+2];
+            dst.data[idx+3] = src.data[idx+3];
+          }
+        }
+      }
+      ctx.putImageData(dst, 0, 0);
+      item.originalImageData = ctx.getImageData(0, 0, W, H);
+      if (item.effectsApplied) this.applyEffects(item);
+      resolve();
+    }, 0));
   }
 
   exportAsImageProject(): void {}
