@@ -24,15 +24,6 @@ export interface PerspectiveCorners {
   bl: { x: number; y: number };
 }
 
-export interface MeshPoint {
-  srcX: number; srcY: number;
-  dstX: number; dstY: number;
-}
-export interface MeshGrid {
-  rows: number; cols: number;
-  points: MeshPoint[][];
-}
-
 export interface CanvasItem {
   id: string;
   type: 'image' | 'pdf';
@@ -65,15 +56,9 @@ export interface CanvasItem {
   perspectiveCorners?: PerspectiveCorners;
   perspectiveMode?: boolean;
   wrapperWidth?: number;
-  pdfPageData?: Map<number, ImageData>;
   committedPerspectiveCorners?: PerspectiveCorners;
   committedPerspectiveByPage?: Map<number, PerspectiveCorners>;
   positionByPage?: Map<number, {posX: number, posY: number}>;
-  meshWarpMode?: boolean;
-  meshWarpGrid?: MeshGrid;
-  committedMeshWarpGrid?: MeshGrid;
-  meshWarpByPage?: Map<number, MeshGrid>;
-  _meshWarpSrcData?: ImageData;
 }
 
 type ViewportPanState = {
@@ -151,17 +136,6 @@ export class Collation implements AfterViewInit, OnDestroy {
     viewport: HTMLElement;
   } | null = null;
 
-  meshHandleDrag: {
-    item: CanvasItem;
-    row: number;
-    col: number;
-    viewport: HTMLElement;
-    startMouseX: number;
-    startMouseY: number;
-    startDstX: number;
-    startDstY: number;
-  } | null = null;
-
   readonly LAYER_SCALE = 8;
 
   layerStageWidth = 480;
@@ -186,12 +160,6 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly MAX_CANVAS_DIM = 8192;
   private readonly CANVAS_SIDE_PADDING = 32;
   private readonly VIEWPORT_MARGIN = 80;
-  private readonly MESH_ROWS = 5;
-  private readonly MESH_COLS = 5;
-  private readonly MESH_PREVIEW_SCALE = 1;
-  private readonly MESH_PREVIEW_FINAL_SCALE = 1;
-  private readonly MESH_CELL_FEATHER_PX = 1.5;
-  private meshPreviewScheduled = false;
   private readonly EFFECTS_DEBOUNCE_MS = 80;
   private readonly effectsDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -390,88 +358,67 @@ export class Collation implements AfterViewInit, OnDestroy {
     const tr = parseInt(item.tintColor.slice(1, 3), 16);
     const tg = parseInt(item.tintColor.slice(3, 5), 16);
     const tb = parseInt(item.tintColor.slice(5, 7), 16);
-    const intensity = item.tintStrength / 100;
 
     const cutoff = 255 - item.whiteThreshold;
-    const edge = 20;
     const maxAlpha = item.pixelOpacity;
-    const mode: 'classic' | 'scanRobust' = item.effectMode ?? 'scanRobust';
 
-    if (mode === 'scanRobust') {
-      const sharpened = this.applySharpen(data, w, h, this.SCAN_ROBUST_SHARPEN_KERNEL);
-      data.set(sharpened);
-
-      for (let i = 0; i < data.length; i += 4) {
-        const boosted = this.boostSaturation(data[i], data[i + 1], data[i + 2], this.SATURATION_BOOST);
-        const rGamma = Math.pow(boosted[0] / 255, this.GAMMA_EXPONENT) * 255;
-        const gGamma = Math.pow(boosted[1] / 255, this.GAMMA_EXPONENT) * 255;
-        const bGamma = Math.pow(boosted[2] / 255, this.GAMMA_EXPONENT) * 255;
-
-        const contrast = 1 + this.CONTRAST_LIFT;
-        data[i] = this.applyContrast(rGamma, contrast);
-        data[i + 1] = this.applyContrast(gGamma, contrast);
-        data[i + 2] = this.applyContrast(bGamma, contrast);
-      }
+    // Grayscale: transparent pixels count as white for background estimation
+    const gray = new Float32Array(w * h);
+    for (let i = 0; i < data.length; i += 4) {
+      gray[i >> 2] = src.data[i + 3] === 0
+        ? 255
+        : 0.299 * src.data[i] + 0.587 * src.data[i + 1] + 0.114 * src.data[i + 2];
     }
 
+    const bgRadius = Math.min(100, Math.max(30, Math.round(Math.min(w, h) * 0.04)));
+
+    // Two-pass background estimation:
+    // Pass 1 – rough estimate (box blur of raw gray)
+    const roughBg = this.applyBoxBlurGray(gray, w, h, bgRadius);
+    // Pass 2 – clip dark pixels to 90 % of the rough estimate before re-blurring.
+    //   Ink pixels (gray << roughBg) are replaced by a near-paper value, so they
+    //   no longer pull the background down in dense notation areas.
+    const clipped = new Float32Array(gray.length);
+    for (let j = 0; j < gray.length; j++) {
+      clipped[j] = Math.max(gray[j], roughBg[j] * 0.9);
+    }
+    const background = this.applyBoxBlurGray(clipped, w, h, bgRadius);
+
+    // Three-zone alpha on normalized luminance (normLum = gray / background * 255):
+    //
+    //   Zone 1 – ink:        normLum ≤ inkZone            → alpha = maxAlpha (full opacity)
+    //   Zone 2 – transition: inkZone < normLum < cutoff   → smoothstep S-curve → 0
+    //   Zone 3 – paper:      normLum ≥ cutoff             → alpha = 0
+    //
+    // S-curve t²(3−2t) has zero derivative at both zone boundaries so there are no
+    // visible hard edges.  Dark ink always reaches maxAlpha regardless of cutoff.
+    const inkZone  = cutoff * 0.35;
+    const fadeSpan = cutoff - inkZone;
+
     for (let i = 0; i < data.length; i += 4) {
-      // Preserve pixels that were already transparent (e.g. outside perspective warp region)
       if (src.data[i + 3] === 0) {
         data[i] = 0; data[i + 1] = 0; data[i + 2] = 0; data[i + 3] = 0;
         continue;
       }
 
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
+      const normLum = gray[i >> 2] / Math.max(background[i >> 2], 1) * 255;
 
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (normLum >= cutoff) { data[i + 3] = 0; continue; }
 
-      const isWhiteLike =
-        r >= this.PURE_WHITE_THRESHOLD &&
-        g >= this.PURE_WHITE_THRESHOLD &&
-        b >= this.PURE_WHITE_THRESHOLD;
-
-      if (isWhiteLike) {
-        data[i + 3] = 0;
-        continue;
-      }
-
-      if (mode === 'scanRobust') {
-        const robustEdge = 4;
-        const paperLift = 10;
-        const robustCutoff = Math.max(0, cutoff - paperLift);
-
-        if (lum >= robustCutoff + robustEdge) {
-          data[i + 3] = 0;
-          continue;
-        } else if (lum > robustCutoff - robustEdge) {
-          const alpha = ((robustCutoff + robustEdge - lum) / (2 * robustEdge)) * maxAlpha;
-          data[i + 3] = Math.max(0, Math.round(alpha));
-        } else {
-          data[i + 3] = maxAlpha;
-        }
+      let alpha: number;
+      if (normLum <= inkZone) {
+        alpha = maxAlpha;
       } else {
-        if (lum >= cutoff + edge) {
-          data[i + 3] = 0;
-          continue;
-        } else if (lum > cutoff - edge) {
-          data[i + 3] = Math.round(((cutoff + edge - lum) / (2 * edge)) * maxAlpha);
-        } else {
-          data[i + 3] = maxAlpha;
-        }
+        const t = (cutoff - normLum) / fadeSpan;   // 1 at inkZone, 0 at cutoff
+        alpha = Math.round(t * t * (3 - 2 * t) * maxAlpha);
       }
 
-      const effectiveT = cutoff > 0 ? cutoff : 255;
+      if (alpha === 0) { data[i + 3] = 0; continue; }
 
-      // Pure tint color — no white mixing, no washed-out appearance
-      // Quadratic alpha falloff: dark ink ~93% opaque, bright bleed-through ~19% opaque
-      const lumRatio = Math.min(1, lum / effectiveT);
-      const inkAlphaFactor = Math.max(0, 1 - lumRatio * lumRatio);
-      data[i] = tr;
+      data[i]     = tr;
       data[i + 1] = tg;
       data[i + 2] = tb;
-      data[i + 3] = Math.round(data[i + 3] * inkAlphaFactor);
+      data[i + 3] = alpha;
     }
 
     ctx.clearRect(0, 0, w, h);
@@ -546,7 +493,7 @@ export class Collation implements AfterViewInit, OnDestroy {
   resetTransparency(item: CanvasItem): void {
     item.whiteThreshold = 0;
     item.tintStrength = 0;
-    item.pixelOpacity = 200;
+    item.pixelOpacity = 255;
     item.effectsApplied = false;
     if (!item.originalImageData || item.effectsSupported === false) return;
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
@@ -563,22 +510,12 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   onDragStart(event: MouseEvent, item: CanvasItem): void {
-    if (item.meshWarpMode) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
     event.preventDefault();
     this.setActiveItem(item);
     this.beginItemDrag(event, item);
   }
 
   onViewportMouseDown(event: MouseEvent, item: CanvasItem): void {
-    if (item.meshWarpMode) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
     if (event.button !== 0) return;
     if (item.perspectiveMode) return;
     const viewport = event.currentTarget as HTMLElement;
@@ -640,17 +577,6 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mousemove', ['$event'])
   onMouseMove(event: MouseEvent): void {
-    if (this.meshHandleDrag) {
-      event.preventDefault();
-      const { item, row, col, viewport, startMouseX, startMouseY, startDstX, startDstY } = this.meshHandleDrag;
-      if (item.meshWarpGrid) {
-        const zoom = this.getZoomScale(item);
-        item.meshWarpGrid.points[row][col].dstX = startDstX + (event.clientX - startMouseX) / zoom;
-        item.meshWarpGrid.points[row][col].dstY = startDstY + (event.clientY - startMouseY) / zoom;
-        this.scheduleMeshPreview(item);
-      }
-      return;
-    }
     if (this.perspHandleDrag) {
       event.preventDefault();
       const { item, corner, viewport } = this.perspHandleDrag;
@@ -712,12 +638,6 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mouseup')
   onMouseUp(): void {
-    if (this.meshHandleDrag) {
-      const item = this.meshHandleDrag.item;
-      this.meshHandleDrag = null;
-      this.renderMeshPreview(item, this.MESH_PREVIEW_FINAL_SCALE);
-      this.cdr.detectChanges();
-    }
     if (this.perspHandleDrag) {
       this.perspHandleDrag = null;
       this.cdr.detectChanges();
@@ -755,11 +675,6 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   onResizeStart(event: MouseEvent, item: CanvasItem): void {
-    if (item.meshWarpMode) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
     event.preventDefault();
     event.stopPropagation();
     this.resizingItem = item;
@@ -890,7 +805,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       whiteThreshold: 0,
       tintColor: this.getNextTintColor(),
       tintStrength: 0,
-      pixelOpacity: 200,
+      pixelOpacity: 255,
       effectsApplied: false,
       effectsSupported: true,
       zoom: 1,
@@ -931,9 +846,9 @@ export class Collation implements AfterViewInit, OnDestroy {
         if (item.effectsSupported) {
           item.originalImageData = ctx.getImageData(0, 0, w, h);
           item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
-          item.whiteThreshold = this.computeOtsuThreshold(item.originalImageData);
-          item.effectsApplied = true;
-          this.applyEffects(item);
+          // Threshold/Tint werden beim Import nicht mehr automatisch angewendet,
+          // damit z.B. historische Vorlagen unverändert sichtbar bleiben. Der Nutzer
+          // kann den Effekt bei Bedarf manuell über die Regler aktivieren.
         } else {
           item.originalImageData = undefined;
           console.warn('ImageData übersprungen (zu groß):', w, h);
@@ -974,7 +889,7 @@ export class Collation implements AfterViewInit, OnDestroy {
           whiteThreshold: 0,
           tintColor: this.getNextTintColor(),
           tintStrength: 0,
-          pixelOpacity: 200,
+          pixelOpacity: 255,
           effectsApplied: false,
           effectsSupported: true,
           zoom: 1,
@@ -1025,37 +940,6 @@ export class Collation implements AfterViewInit, OnDestroy {
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas) { console.warn('Canvas nicht gefunden:', item.canvasId); return; }
 
-    // Restore confirmed perspective warp for this page if available
-    if (item.pdfPageData?.has(item.currentPage)) {
-      const stored = item.pdfPageData.get(item.currentPage)!;
-      canvas.width  = stored.width;
-      canvas.height = stored.height;
-      const sctx = canvas.getContext('2d', { willReadFrequently: true })!;
-      sctx.clearRect(0, 0, stored.width, stored.height);
-      sctx.putImageData(stored, 0, 0);
-      item.width  = stored.width;
-      item.height = stored.height;
-      if (isFirstRender) {
-        item.wrapperWidth = stored.width;
-        this.resetItemPan(item);
-      }
-
-      // Wichtig: gespeicherte Seite ist bereits "final" (inkl. Warp/Effekte),
-      // daher hier KEIN erneutes applyEffects(), sonst wird es heller.
-      item.originalImageData = new ImageData(new Uint8ClampedArray(stored.data), stored.width, stored.height);
-      item.effectsSupported  = this.canReadImageData(stored.width, stored.height);
-
-      this.restorePdfPagePosition(item);
-      item.posX = fixedPosX;
-      item.posY = fixedPosY;
-      this.applyPosition(item);
-      this.updateLayerPreviewFromCanvas(item, canvas);
-      this.refreshLayerPreview(item);
-      this.cdr.detectChanges();
-      this.scheduleLayerStageUpdate();
-      return;
-    }
-
     const outputWidth = Math.ceil(viewport.width);
     const outputHeight = Math.ceil(viewport.height);
 
@@ -1090,8 +974,9 @@ export class Collation implements AfterViewInit, OnDestroy {
       item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       if (!item.effectsApplied) {
         item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
-        item.whiteThreshold = this.computeOtsuThreshold(item.originalImageData);
-        item.effectsApplied = true;
+        // Threshold/Tint werden beim Import nicht mehr automatisch angewendet,
+        // damit z.B. historische Vorlagen unverändert sichtbar bleiben. Der Nutzer
+        // kann den Effekt bei Bedarf manuell über die Regler aktivieren.
       }
     } else {
       item.originalImageData = undefined;
@@ -1126,7 +1011,6 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     item.currentPage = clamped;
     await this.renderPDFPage(item);
-    this.refreshMeshPreviewForCurrentPdfPage(item);
   }
 
   async prevPage(item: CanvasItem): Promise<void> {
@@ -1642,450 +1526,13 @@ export class Collation implements AfterViewInit, OnDestroy {
     );
   }
 
-  // ===== MESH WARP =====
-
-  private initMeshGrid(item: CanvasItem): MeshGrid {
-    const W = item.width ?? 600;
-    const H = item.height ?? 800;
-    const rows = this.MESH_ROWS;
-    const cols = this.MESH_COLS;
-    const points: MeshPoint[][] = [];
-    for (let r = 0; r < rows; r++) {
-      const row: MeshPoint[] = [];
-      for (let c = 0; c < cols; c++) {
-        const x = c * (W / (cols - 1));
-        const y = r * (H / (rows - 1));
-        row.push({ srcX: x, srcY: y, dstX: x, dstY: y });
-      }
-      points.push(row);
-    }
-    return { rows, cols, points };
-  }
-
-  private fitMeshGridToImage(item: CanvasItem): void {
-    if (!item.meshWarpGrid) return;
-    const W = item.width ?? 0;
-    const H = item.height ?? 0;
-    if (W <= 0 || H <= 0) return;
-
-    const rows = item.meshWarpGrid.rows;
-    const cols = item.meshWarpGrid.cols;
-    const g = item.meshWarpGrid;
-
-    for (let r = 0; r < rows; r++) {
-      const ty = rows > 1 ? r / (rows - 1) : 0;
-      for (let c = 0; c < cols; c++) {
-        const tx = cols > 1 ? c / (cols - 1) : 0;
-        const p = g.points[r][c];
-        p.srcX = tx * W;
-        p.srcY = ty * H;
-
-        // dst proportional mitziehen, damit bestehende Verformung erhalten bleibt
-        // falls dst noch "init-like" ist, entspricht das exakt src.
-        if (!Number.isFinite(p.dstX) || !Number.isFinite(p.dstY)) {
-          p.dstX = p.srcX;
-          p.dstY = p.srcY;
-        }
-      }
-    }
-  }
-
-  private cloneMeshGrid(g: MeshGrid): MeshGrid {
-    return {
-      rows: g.rows, cols: g.cols,
-      points: g.points.map(row => row.map(p => ({ ...p }))),
-    };
-  }
-
-  toggleMeshWarp(item: CanvasItem): void {
-    if (!item.meshWarpMode) {
-      if (!item.meshWarpGrid) {
-        const committed = item.type === 'pdf'
-          ? item.meshWarpByPage?.get(item.currentPage)
-          : item.committedMeshWarpGrid;
-        item.meshWarpGrid = committed
-          ? this.cloneMeshGrid(committed)
-          : this.initMeshGrid(item);
-      }
-
-      this.fitMeshGridToImage(item);
-
-      // WICHTIG: Preview aus aktuellem sichtbaren Zustand (inkl. Färbung/Effekte)
-      const srcCanvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-      const srcCtx = srcCanvas?.getContext('2d', { willReadFrequently: true });
-      if (srcCtx && srcCanvas) {
-        item._meshWarpSrcData = srcCtx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
-      }
-
-      item.meshWarpMode = true;
-      this.scheduleMeshPreview(item);
-    } else {
-      item.meshWarpMode = false;
-      item._meshWarpSrcData = undefined;
-    }
-    this.cdr.detectChanges();
-  }
-
-  resetMeshWarp(item: CanvasItem): void {
-    item.meshWarpGrid = this.initMeshGrid(item);
-    this.fitMeshGridToImage(item);
-    item.committedMeshWarpGrid = undefined;
-    item._meshWarpSrcData = undefined;
-    if (item.type === 'pdf' && item.meshWarpByPage) {
-      item.meshWarpByPage.delete(item.currentPage);
-    }
-    item.meshWarpMode = false;
-    this.cdr.detectChanges();
-  }
-
-  async confirmMeshWarp(item: CanvasItem): Promise<void> {
-    if (!item.meshWarpGrid) return;
-
-    // Warp wieder wirklich anwenden
-    await this.applyMeshWarpPixels(item);
-
-    item._meshWarpSrcData = undefined;
-    item.committedMeshWarpGrid = this.cloneMeshGrid(item.meshWarpGrid);
-
-    if (item.type === 'pdf') {
-      if (!item.meshWarpByPage) item.meshWarpByPage = new Map();
-      item.meshWarpByPage.set(item.currentPage, this.cloneMeshGrid(item.meshWarpGrid));
-
-      const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-      const ctx = canvas?.getContext('2d', { willReadFrequently: true });
-      if (canvas && ctx) {
-        if (!item.pdfPageData) item.pdfPageData = new Map<number, ImageData>();
-        const saved = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        item.pdfPageData.set(
-          item.currentPage,
-          new ImageData(new Uint8ClampedArray(saved.data), saved.width, saved.height)
-        );
-      }
-    }
-
-    item.meshWarpGrid = this.initMeshGrid(item);
-    item.meshWarpMode = false;
-    this.refreshLayerPreview(item);
-    this.scheduleLayerStageUpdate();
-    this.cdr.detectChanges();
-  }
-
-  getMeshHandles(item: CanvasItem): { row: number; col: number; x: number; y: number }[] {
-    if (!item.meshWarpGrid) return [];
-    const zoom = this.getZoomScale(item);
-    const px = item.panX ?? 0;
-    const py = item.panY ?? 0;
-    const handles: { row: number; col: number; x: number; y: number }[] = [];
-    for (let r = 0; r < item.meshWarpGrid.rows; r++) {
-      for (let c = 0; c < item.meshWarpGrid.cols; c++) {
-        const p = item.meshWarpGrid.points[r][c];
-        handles.push({ row: r, col: c, x: px + p.dstX * zoom, y: py + p.dstY * zoom });
-      }
-    }
-    return handles;
-  }
-
-  getMeshGridLines(item: CanvasItem): string[] {
-    if (!item.meshWarpGrid) return [];
-    const zoom = this.getZoomScale(item);
-    const px = item.panX ?? 0;
-    const py = item.panY ?? 0;
-    const lines: string[] = [];
-    const g = item.meshWarpGrid;
-    for (let r = 0; r < g.rows; r++) {
-      const pts = g.points[r].map(p => `${px + p.dstX * zoom},${py + p.dstY * zoom}`).join(' ');
-      lines.push(pts);
-    }
-    for (let c = 0; c < g.cols; c++) {
-      const pts = g.points.map(row => `${px + row[c].dstX * zoom},${py + row[c].dstY * zoom}`).join(' ');
-      lines.push(pts);
-    }
-    return lines;
-  }
-
-  onMeshHandleDown(event: MouseEvent, item: CanvasItem, row: number, col: number): void {
-    event.preventDefault();
-    event.stopPropagation();
-    const viewport = this.getViewportEl(item);
-    if (!viewport || !item.meshWarpGrid) return;
-    const p = item.meshWarpGrid.points[row][col];
-    this.meshHandleDrag = {
-      item, row, col, viewport,
-      startMouseX: event.clientX,
-      startMouseY: event.clientY,
-      startDstX: p.dstX,
-      startDstY: p.dstY,
-    };
-  }
-
-  private scheduleMeshPreview(item: CanvasItem): void {
-    this.cdr.detectChanges();
-    if (this.meshPreviewScheduled) return;
-    this.meshPreviewScheduled = true;
-    requestAnimationFrame(() => {
-      this.meshPreviewScheduled = false;
-      this.renderMeshPreview(item, this.MESH_PREVIEW_SCALE);
-    });
-  }
-
-  private refreshMeshPreviewForCurrentPdfPage(item: CanvasItem): void {
-    if (!item || item.type !== 'pdf' || !item.meshWarpMode) return;
-
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
-    if (!canvas || !ctx || canvas.width <= 0 || canvas.height <= 0) return;
-
-    item._meshWarpSrcData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-
-    const savedGrid = item.meshWarpByPage?.get(item.currentPage);
-    item.meshWarpGrid = savedGrid ? this.cloneMeshGrid(savedGrid) : this.initMeshGrid(item);
-    this.fitMeshGridToImage(item);
-
-    this.scheduleMeshPreview(item);
-  }
-
-  private renderMeshPreview(item: CanvasItem, _scaleOverride?: number): void {
-    if (!item.meshWarpGrid || !item._meshWarpSrcData) return;
-
-    const preview = document.getElementById('mesh-preview-' + item.id) as HTMLCanvasElement | null;
-    if (!preview) return;
-
-    const src = item._meshWarpSrcData;
-    const W = src.width;
-    const H = src.height;
-
-    if (preview.width !== W) preview.width = W;
-    if (preview.height !== H) preview.height = H;
-
-    const ctx = preview.getContext('2d', { willReadFrequently: false, alpha: true });
-    if (!ctx) return;
-
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.filter = 'none';
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.clearRect(0, 0, W, H);
-
-    preview.style.opacity = '1';
-    preview.style.mixBlendMode = 'normal';
-    preview.style.filter = 'none';
-
-    const dst = ctx.createImageData(W, H);
-    const g = item.meshWarpGrid;
-
-    const bary = (
-      px: number, py: number,
-      ax: number, ay: number,
-      bx: number, by: number,
-      cx: number, cy: number
-    ): [number, number, number] | null => {
-      const dX = px - cx, dY = py - cy;
-      const dX21 = cx - bx, dY12 = by - cy;
-      const D = dY12 * (ax - cx) + dX21 * (ay - cy);
-      if (Math.abs(D) < 1e-10) return null;
-      const s = dY12 * dX + dX21 * dY;
-      const t = (cy - ay) * dX + (ax - cx) * dY;
-      const l1 = s / D, l2 = t / D, l3 = 1 - l1 - l2;
-      if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) return null;
-      return [l1, l2, l3];
-    };
-
-    const sample = (sx: number, sy: number): [number, number, number, number] => {
-      const x = Math.max(0, Math.min(W - 1, sx));
-      const y = Math.max(0, Math.min(H - 1, sy));
-      const x0 = Math.floor(x), y0 = Math.floor(y);
-      const x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1);
-      const fx = x - x0, fy = y - y0;
-
-      const i00 = (y0 * W + x0) * 4;
-      const i10 = (y0 * W + x1) * 4;
-      const i01 = (y1 * W + x0) * 4;
-      const i11 = (y1 * W + x1) * 4;
-
-      const d = src.data;
-      const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-
-      return [
-        Math.round(lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy)),
-        Math.round(lerp(lerp(d[i00 + 1], d[i10 + 1], fx), lerp(d[i01 + 1], d[i11 + 1], fx), fy)),
-        Math.round(lerp(lerp(d[i00 + 2], d[i10 + 2], fx), lerp(d[i01 + 2], d[i11 + 2], fx), fy)),
-        Math.round(lerp(lerp(d[i00 + 3], d[i10 + 3], fx), lerp(d[i01 + 3], d[i11 + 3], fx), fy)),
-      ];
-    };
-
-    const min4 = (a: number, b: number, c: number, d: number) => Math.min(a, b, c, d);
-    const max4 = (a: number, b: number, c: number, d: number) => Math.max(a, b, c, d);
-
-    // Basis 1:1 kopieren, nur Mesh-Bereich überschreiben
-    dst.data.set(src.data);
-
-    for (let r = 0; r < g.rows - 1; r++) {
-      for (let c = 0; c < g.cols - 1; c++) {
-        const tl = g.points[r][c];
-        const tr = g.points[r][c + 1];
-        const br = g.points[r + 1][c + 1];
-        const bl = g.points[r + 1][c];
-
-        const minX = Math.max(0, Math.floor(min4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
-        const maxX = Math.min(W - 1, Math.ceil(max4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
-        const minY = Math.max(0, Math.floor(min4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
-        const maxY = Math.min(H - 1, Math.ceil(max4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
-
-        for (let oy = minY; oy <= maxY; oy++) {
-          for (let ox = minX; ox <= maxX; ox++) {
-            let b = bary(ox, oy, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
-            if (b) {
-              const sx = b[0] * tl.srcX + b[1] * tr.srcX + b[2] * br.srcX;
-              const sy = b[0] * tl.srcY + b[1] * tr.srcY + b[2] * br.srcY;
-              const [rv, gv, bv, av] = sample(sx, sy);
-              const idx = (oy * W + ox) * 4;
-              dst.data[idx] = rv; dst.data[idx + 1] = gv; dst.data[idx + 2] = bv; dst.data[idx + 3] = av;
-              continue;
-            }
-
-            b = bary(ox, oy, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
-            if (b) {
-              const sx = b[0] * tl.srcX + b[1] * br.srcX + b[2] * bl.srcX;
-              const sy = b[0] * tl.srcY + b[1] * br.srcY + b[2] * bl.srcY;
-              const [rv, gv, bv, av] = sample(sx, sy);
-              const idx = (oy * W + ox) * 4;
-              dst.data[idx] = rv; dst.data[idx + 1] = gv; dst.data[idx + 2] = bv; dst.data[idx + 3] = av;
-            }
-          }
-        }
-      }
-    }
-
-    ctx.putImageData(dst, 0, 0);
-  }
-
-  private async applyMeshWarpPixels(item: CanvasItem): Promise<void> {
-    if (!item.meshWarpGrid) return;
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
-
-    const W = canvas.width;
-    const H = canvas.height;
-    const src = ctx.getImageData(0, 0, W, H);
-    const dst = ctx.createImageData(W, H);
-    const g = item.meshWarpGrid;
-
-    // Unveränderte Bereiche 1:1 erhalten
-    dst.data.set(src.data);
-
-    const bary = (
-      px: number, py: number,
-      ax: number, ay: number,
-      bx: number, by: number,
-      cx: number, cy: number
-    ): [number, number, number] | null => {
-      const dX = px - cx, dY = py - cy;
-      const dX21 = cx - bx, dY12 = by - cy;
-      const D = dY12 * (ax - cx) + dX21 * (ay - cy);
-      if (Math.abs(D) < 1e-10) return null;
-      const s = dY12 * dX + dX21 * dY;
-      const t = (cy - ay) * dX + (ax - cx) * dY;
-      const l1 = s / D, l2 = t / D, l3 = 1 - l1 - l2;
-      if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) return null;
-      return [l1, l2, l3];
-    };
-
-    const sample = (sx: number, sy: number): [number, number, number, number] => {
-      const x = Math.max(0, Math.min(W - 1, sx));
-      const y = Math.max(0, Math.min(H - 1, sy));
-
-      const x0 = Math.floor(x), y0 = Math.floor(y);
-      const x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1);
-      const fx = x - x0, fy = y - y0;
-
-      const i00 = (y0 * W + x0) * 4;
-      const i10 = (y0 * W + x1) * 4;
-      const i01 = (y1 * W + x0) * 4;
-      const i11 = (y1 * W + x1) * 4;
-
-      const d = src.data;
-      const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-
-      return [
-        Math.round(lerp(lerp(d[i00], d[i10], fx), lerp(d[i01], d[i11], fx), fy)),
-        Math.round(lerp(lerp(d[i00 + 1], d[i10 + 1], fx), lerp(d[i01 + 1], d[i11 + 1], fx), fy)),
-        Math.round(lerp(lerp(d[i00 + 2], d[i10 + 2], fx), lerp(d[i01 + 2], d[i11 + 2], fx), fy)),
-        Math.round(lerp(lerp(d[i00 + 3], d[i10 + 3], fx), lerp(d[i01 + 3], d[i11 + 3], fx), fy)),
-      ];
-    };
-
-    const min4 = (a: number, b: number, c: number, d: number) => Math.min(a, b, c, d);
-    const max4 = (a: number, b: number, c: number, d: number) => Math.max(a, b, c, d);
-
-    await new Promise<void>(resolve => setTimeout(() => {
-      for (let r = 0; r < g.rows - 1; r++) {
-        for (let c = 0; c < g.cols - 1; c++) {
-          const tl = g.points[r][c];
-          const tr = g.points[r][c + 1];
-          const br = g.points[r + 1][c + 1];
-          const bl = g.points[r + 1][c];
-
-          const minX = Math.max(0, Math.floor(min4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
-          const maxX = Math.min(W - 1, Math.ceil(max4(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
-          const minY = Math.max(0, Math.floor(min4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
-          const maxY = Math.min(H - 1, Math.ceil(max4(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
-
-          for (let oy = minY; oy <= maxY; oy++) {
-            for (let ox = minX; ox <= maxX; ox++) {
-              let b = bary(ox, oy, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY);
-              if (b) {
-                const sx = b[0] * tl.srcX + b[1] * tr.srcX + b[2] * br.srcX;
-                const sy = b[0] * tl.srcY + b[1] * tr.srcY + b[2] * br.srcY;
-                const [rv, gv, bv, av] = sample(sx, sy);
-                const idx = (oy * W + ox) * 4;
-                dst.data[idx] = rv;
-                dst.data[idx + 1] = gv;
-                dst.data[idx + 2] = bv;
-                dst.data[idx + 3] = av;
-                continue;
-              }
-
-              b = bary(ox, oy, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY);
-              if (b) {
-                const sx = b[0] * tl.srcX + b[1] * br.srcX + b[2] * bl.srcX;
-                const sy = b[0] * tl.srcY + b[1] * br.srcY + b[2] * bl.srcY;
-                const [rv, gv, bv, av] = sample(sx, sy);
-                const idx = (oy * W + ox) * 4;
-                dst.data[idx] = rv;
-                dst.data[idx + 1] = gv;
-                dst.data[idx + 2] = bv;
-                dst.data[idx + 3] = av;
-              }
-            }
-          }
-        }
-      }
-
-      ctx.putImageData(dst, 0, 0);
-
-      // Wichtig: als neuer Basiszustand speichern, aber Effekte NICHT nochmal anwenden
-      item.originalImageData = new ImageData(new Uint8ClampedArray(dst.data), W, H);
-
-      resolve();
-    }, 0));
-  }
-
   async restoreOriginalImage(item: CanvasItem): Promise<void> {
     item.perspectiveMode = false;
-    item.meshWarpMode = false;
     item.perspectiveCorners = undefined;
     item.committedPerspectiveCorners = undefined;
-    item._meshWarpSrcData = undefined;
-    item.meshWarpGrid = this.initMeshGrid(item);
 
     if (item.type === 'pdf') {
       item.committedPerspectiveByPage?.delete(item.currentPage);
-      item.meshWarpByPage?.delete(item.currentPage);
-      item.pdfPageData?.delete(item.currentPage);
 
       // Seite neu laden (roh), danach Effekte neu bestimmen und anwenden
       await this.renderPDFPage(item, false);
@@ -2098,13 +1545,11 @@ export class Collation implements AfterViewInit, OnDestroy {
         item.effectMode = this.detectRecommendedEffectMode(fresh);
         item.whiteThreshold = this.computeOtsuThreshold(fresh);
         item.tintStrength = 0;
-        item.pixelOpacity = 200;
+        item.pixelOpacity = 255;
         item.effectsApplied = true;
         this.applyEffects(item);
       }
     } else {
-      item.committedMeshWarpGrid = undefined;
-
       const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
       const ctx = canvas?.getContext('2d', { willReadFrequently: true });
       if (canvas && ctx && item.src) {
@@ -2128,7 +1573,7 @@ export class Collation implements AfterViewInit, OnDestroy {
           item.effectMode = this.detectRecommendedEffectMode(fresh);
           item.whiteThreshold = this.computeOtsuThreshold(fresh);
           item.tintStrength = 0;
-          item.pixelOpacity = 200;
+          item.pixelOpacity = 255;
           item.effectsApplied = true;
           this.applyEffects(item);
         }
@@ -2361,6 +1806,70 @@ export class Collation implements AfterViewInit, OnDestroy {
           result[idx + channel] = Math.round(sum / 9);
         }
         result[idx + 3] = source[idx + 3];
+      }
+    }
+
+    return result;
+  }
+
+  private applyGaussianBlurGray(gray: Float32Array, width: number, height: number): Float32Array {
+    const result = new Float32Array(gray.length);
+    // Gaussian 3×3 kernel (σ≈1): [1,2,1; 2,4,2; 1,2,1] / 16
+    const K = [1, 2, 1, 2, 4, 2, 1, 2, 1];
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        if (y === 0 || y === height - 1 || x === 0 || x === width - 1) {
+          result[idx] = gray[idx];
+          continue;
+        }
+        let acc = 0;
+        for (let ky = -1; ky <= 1; ky++) {
+          for (let kx = -1; kx <= 1; kx++) {
+            acc += gray[(y + ky) * width + (x + kx)] * K[(ky + 1) * 3 + (kx + 1)];
+          }
+        }
+        result[idx] = acc / 16;
+      }
+    }
+    return result;
+  }
+
+  // Separable box blur on a grayscale Float32Array — O(N) regardless of radius.
+  // Used to estimate the slowly-varying local background (paper) color.
+  private applyBoxBlurGray(gray: Float32Array, width: number, height: number, radius: number): Float32Array {
+    const temp = new Float32Array(gray.length);
+    const result = new Float32Array(gray.length);
+
+    // Horizontal pass
+    for (let y = 0; y < height; y++) {
+      const rowOff = y * width;
+      let sum = 0;
+      let count = 0;
+      for (let x0 = 0; x0 <= Math.min(radius, width - 1); x0++) {
+        sum += gray[rowOff + x0];
+        count++;
+      }
+      for (let x = 0; x < width; x++) {
+        temp[rowOff + x] = sum / count;
+        if (x + radius + 1 < width) { sum += gray[rowOff + x + radius + 1]; count++; }
+        if (x - radius >= 0) { sum -= gray[rowOff + x - radius]; count--; }
+      }
+    }
+
+    // Vertical pass
+    for (let x = 0; x < width; x++) {
+      let sum = 0;
+      let count = 0;
+      for (let y0 = 0; y0 <= Math.min(radius, height - 1); y0++) {
+        sum += temp[y0 * width + x];
+        count++;
+      }
+      for (let y = 0; y < height; y++) {
+        result[y * width + x] = sum / count;
+        if (y + radius + 1 < height) { sum += temp[(y + radius + 1) * width + x]; count++; }
+        if (y - radius >= 0) { sum -= temp[(y - radius) * width + x]; count--; }
       }
     }
 

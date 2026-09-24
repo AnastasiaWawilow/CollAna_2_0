@@ -198,35 +198,6 @@
                       }
                     </div>
 
-                    <div class="mesh-bar" (mousedown)="$event.stopPropagation()">
-                      <button
-                        type="button"
-                        class="mesh-btn"
-                        [class.is-active]="item.meshWarpMode"
-                        (click)="toggleMeshWarp(item)"
-                        title="Lokale Verzerrungskorrektur (Mesh Warp)"
-                      >
-                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-                          <line x1="1" y1="4.5" x2="13" y2="4.5"/>
-                          <line x1="1" y1="9.5" x2="13" y2="9.5"/>
-                          <line x1="4.5" y1="1" x2="4.5" y2="13"/>
-                          <line x1="9.5" y1="1" x2="9.5" y2="13"/>
-                        </svg>
-                      </button>
-                      @if (item.meshWarpMode) {
-                        <button
-                          type="button"
-                          class="mesh-btn mesh-btn--confirm"
-                          (click)="confirmMeshWarp(item)"
-                          title="Mesh-Warp übernehmen"
-                        >
-                          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <polyline points="1.5,6.5 5,10.5 11.5,2.5"/>
-                          </svg>
-                        </button>
-                      }
-                    </div>
-
                     <button
                       type="button"
                       class="btn-restore"
@@ -246,26 +217,14 @@
                   class="canvas-viewport"
                   [id]="'viewport-' + item.id"
                   [class.perspective-active]="item.perspectiveMode"
-                  [class.mesh-active]="item.meshWarpMode"
-                  (mousedown)="!item.meshWarpMode && onViewportMouseDown($event, item)"
+                  (mousedown)="onViewportMouseDown($event, item)"
                   (wheel)="onZoomWheel($event, item)"
                 >
                   <canvas
                     [id]="item.canvasId"
                     [style.transform]="getZoomTransform(item)"
-                    [style.visibility]="item.meshWarpMode ? 'hidden' : 'visible'"
                     style="transform-origin: top left;"
                   ></canvas>
-                  @if (item.meshWarpMode) {
-                    <canvas
-                      class="mesh-preview-canvas"
-                      [id]="'mesh-preview-' + item.id"
-                      [style.display]="'block'"
-                      [style.transform]="getZoomTransform(item)"
-                      [style.width.px]="item.width"
-                      [style.height.px]="item.height"
-                    ></canvas>
-                  }
                 </div>
 
                 @if (item.perspectiveMode && item.perspectiveCorners) {
@@ -291,37 +250,12 @@
                     ></div>
                   }
                 }
-                @if (item.meshWarpMode && item.meshWarpGrid) {
-                  <svg class="mesh-overlay" aria-hidden="true">
-                    @for (line of getMeshGridLines(item); track $index) {
-                      <polyline
-                        [attr.points]="line"
-                        fill="none"
-                        [attr.stroke]="item.tintColor"
-                        stroke-width="1"
-                        opacity="0.5"
-                      />
-                    }
-                  </svg>
-                  @for (handle of getMeshHandles(item); track handle.row * 100 + handle.col) {
-                    <div
-                      class="mesh-handle"
-                      [style.left.px]="handle.x"
-                      [style.top.px]="handle.y"
-                      [style.border-color]="item.tintColor"
-                      [class.is-dragging]="meshHandleDrag?.row === handle.row && meshHandleDrag?.col === handle.col && meshHandleDrag?.item === item"
-                      (mousedown)="onMeshHandleDown($event, item, handle.row, handle.col)"
-                    ></div>
-                  }
-                }
               </div>
 
               <!-- Resize handle -->
               <div
                 class="resize-handle"
-                [style.pointerEvents]="item.meshWarpMode ? 'none' : 'all'"
-                [style.opacity]="item.meshWarpMode ? '0' : null"
-                (mousedown)="!item.meshWarpMode && onResizeStart($event, item)"
+                (mousedown)="onResizeStart($event, item)"
               ></div>
 
             </div>
