@@ -227,7 +227,7 @@
                 <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Remove">&times;</button>
               </div>
 
-              <!-- Modus-Leiste der lokalen Transformation -->
+              <!-- Mode bar of the local transformation -->
               @if (item.localTransformMode) {
                 <div class="lt-modebar" (mousedown)="$event.stopPropagation()">
                   <span class="lt-step">Step {{ item.localTransform ? 2 : 1 }}</span>

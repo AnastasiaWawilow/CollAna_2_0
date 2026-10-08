@@ -29,31 +29,31 @@ export interface Point2D {
   y: number;
 }
 
-/** Ein Gitterpunkt: Ausgangslage (src) und aktuelle, gezogene Lage (dst). */
+/** One grid point: its original place (src) and its current, dragged place (dst). */
 export interface WarpPoint {
   srcX: number; srcY: number;
   dstX: number; dstY: number;
 }
 
 export interface LocalTransform {
-  /** Geschlossenes Lasso-Polygon in Bildpixeln. */
+  /** Closed lasso polygon, in image pixels. */
   lasso: Point2D[];
-  /** Enge Bounding-Box des Lassos — darüber wird das Gitter aufgespannt. */
+  /** Tight bounding box of the lasso — the grid is spanned across it. */
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
-  /** Lasso-Box + Feather-Rand, auf das Bild geclippt. Maske und Warp-Schleife laufen hierüber. */
+  /** Lasso box plus feather margin, clipped to the image. Mask and warp loop run over this. */
   region: { x: number; y: number; w: number; h: number };
   rows: number;
   cols: number;
   points: WarpPoint[][];
-  /** Breite des weichen Auslaufs zum Lasso-Rand hin, in Bildpixeln. */
+  /** Width of the soft falloff towards the lasso edge, in image pixels. */
   feather: number;
-  /** Cache der Maskenwerte (0..1) für `region`; hängt nur an Lasso und Feather. */
+  /** Cached mask values (0..1) for `region`; depends only on lasso and feather. */
   mask?: Float32Array;
 }
 
 /**
- * Eine übernommene Verformung samt der Canvasgröße, auf die sich ihre
- * Koordinaten beziehen. Wird nach jedem Neu-Rendern erneut angewendet.
+ * A committed warp together with the canvas size its coordinates refer to.
+ * Re-applied after every re-render.
  */
 export interface CommittedLocalTransform {
   transform: LocalTransform;
@@ -93,18 +93,18 @@ export interface CanvasItem {
   perspectiveCorners?: PerspectiveCorners;
   perspectiveMode?: boolean;
   wrapperWidth?: number;
-  /** Breite wurde am Griff von Hand gesetzt — dann nicht mehr automatisch mitwachsen. */
+  /** Width was set by hand at the resize handle — stop tracking the available space. */
   userResized?: boolean;
   committedPerspectiveCorners?: PerspectiveCorners;
   committedPerspectiveByPage?: Map<number, PerspectiveCorners>;
   positionByPage?: Map<number, {posX: number, posY: number}>;
   localTransformMode?: boolean;
   localTransform?: LocalTransform;
-  /** Unverformter Stand beim Betreten des Modus — Basis für Vorschau und Abbruch. */
+  /** Undistorted state from when the mode was entered — basis for preview and cancel. */
   _localTransformSrc?: ImageData;
-  /** Übernommene Verformungen eines Bildes, in Übernahme-Reihenfolge. */
+  /** Warps committed on an image, in the order they were applied. */
   committedLocalTransforms?: CommittedLocalTransform[];
-  /** Dasselbe je PDF-Seite — eine Seite behält ihre Verformungen beim Blättern. */
+  /** Same per PDF page — a page keeps its warps while paging back and forth. */
   committedLocalTransformsByPage?: Map<number, CommittedLocalTransform[]>;
 }
 
@@ -120,6 +120,22 @@ type ViewportPanState = {
 const ALLOWED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'pdf']);
 const MIN_WIDTH = 200;
 
+/**
+ * Collation workspace: stacks scanned prints of the same piece of music on top
+ * of each other so differences between editions become visible.
+ *
+ * Each import becomes a `CanvasItem` drawn onto its own `<canvas>`. Items are
+ * painted in `items` order — the last one ends up on top — and can be moved,
+ * scaled, tinted and made partly transparent, so lower layers show through.
+ *
+ * Three groups of operations work on the pixels and build on each other:
+ *   - Effects (threshold / tint / opacity), recomputed from `originalImageData`
+ *   - Perspective transform, a CSS homography over the whole item
+ *   - Local transformation, a lasso-bounded warp baked into the canvas
+ *
+ * Change detection is explicit (`cdr.detectChanges()`): the app runs zoneless,
+ * so nothing refreshes by itself after a DOM event or an async callback.
+ */
 @Component({
   selector: 'app-collation',
   standalone: true,
@@ -183,14 +199,14 @@ export class Collation implements AfterViewInit, OnDestroy {
     viewport: HTMLElement;
   } | null = null;
 
-  /** Läuft, solange der Nutzer den Bereich umrandet (Schritt 1). */
+  /** Active while the user is outlining the area (step 1). */
   lassoDraw: {
     item: CanvasItem;
     viewport: HTMLElement;
     points: Point2D[];
   } | null = null;
 
-  /** Läuft, solange ein Gitterpunkt gezogen wird (Schritt 2). */
+  /** Active while a grid point is being dragged (step 2). */
   warpHandleDrag: {
     item: CanvasItem;
     row: number;
@@ -226,15 +242,15 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly CANVAS_SIDE_PADDING = 32;
   private readonly VIEWPORT_MARGIN = 80;
 
-  // ----- Lokale Transformation -----
-  /** Wählbare Gitterdichten (n×n). */
+  // ----- Local transformation -----
+  /** Selectable grid densities (n×n). */
   readonly LT_DENSITIES = [3, 4, 5, 6];
   private readonly LT_DEFAULT_DENSITY = 4;
-  /** Kleinere Umrandungen werden verworfen (Fehlklick-Schutz). */
+  /** Smaller outlines are discarded (guards against stray clicks). */
   private readonly LT_MIN_LASSO_PX = 12;
-  /** Mindestabstand zweier Lasso-Stützpunkte in Bildpixeln. */
+  /** Minimum distance between two lasso vertices, in image pixels. */
   private readonly LT_LASSO_MIN_STEP = 2.5;
-  /** Ab dieser Bereichsgröße wird während des Ziehens gröber gerendert. */
+  /** Above this area size the drag preview renders at a coarser step. */
   private readonly LT_FAST_PREVIEW_PIXELS = 1_400_000;
   private localTransformPreviewScheduled = false;
 
@@ -281,6 +297,10 @@ export class Collation implements AfterViewInit, OnDestroy {
     });
   }
 
+  /**
+   * Width an item may occupy: limited both by the scroll container and by the
+   * window, so a wide item never forces the whole workspace to scroll.
+   */
   private getAvailableCanvasWidth(): number {
     const wrapperWidth =
       this.scrollWrapper?.nativeElement?.clientWidth ??
@@ -293,6 +313,11 @@ export class Collation implements AfterViewInit, OnDestroy {
     return Math.max(MIN_WIDTH, Math.min(wrapperLimit, viewportLimit));
   }
 
+  /**
+   * Scale nw×nh to `targetW` while keeping the aspect ratio, then shrink
+   * further until it fits the browser's canvas limits (max edge length and
+   * total pixel count). Oversized canvases silently fail to render.
+   */
   private fitImageSize(nw: number, nh: number, targetW: number): { w: number; h: number } {
     let w = Math.max(1, Math.floor(targetW));
     let h = Math.max(1, Math.round(nh * (w / nw)));
@@ -318,10 +343,16 @@ export class Collation implements AfterViewInit, OnDestroy {
     return { w, h };
   }
 
+  /** Whether getImageData() on this size is still affordable — effects need it. */
   private canReadImageData(w: number, h: number): boolean {
     return w > 0 && h > 0 && w * h <= this.MAX_CANVAS_PIXELS;
   }
 
+  /**
+   * Pick a default effect mode from how even the paper is: a scan with a
+   * strong brightness gradient needs the background-estimating 'scanRobust'
+   * path, a clean one is served well enough by the cheaper 'classic' path.
+   */
   private detectRecommendedEffectMode(imageData: ImageData): 'classic' | 'scanRobust' {
     const data = imageData.data;
     const total = data.length / 4;
@@ -358,6 +389,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return looksLikeOldScan ? 'scanRobust' : 'classic';
   }
 
+  /** Otsu's method: the luminance that best separates ink from paper. */
   private computeOtsuThreshold(imageData: ImageData): number {
     const data = imageData.data;
     const n = data.length / 4;
@@ -392,6 +424,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return Math.min(85, Math.max(15, 255 - otsuLum - 10));
   }
 
+  /** Flatten the canvas to grayscale in place — the basis for tinting. */
   private toGrayscale(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const imageData = ctx.getImageData(0, 0, w, h);
     const data = imageData.data;
@@ -402,6 +435,11 @@ export class Collation implements AfterViewInit, OnDestroy {
     ctx.putImageData(imageData, 0, 0);
   }
 
+  /**
+   * Rebuild the visible canvas from `originalImageData`: make the paper
+   * transparent, tint what remains and apply the opacity. Always recomputed
+   * from the untouched base so the sliders stay reversible.
+   */
   applyEffects(item: CanvasItem): void {
     if (item.effectsSupported === false) {
       console.warn('Effekte für dieses Element sind deaktiviert (zu große Dimensionen).');
@@ -540,6 +578,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.scheduleEffectsAndRefresh(item, true);
   }
 
+  /** Debounce the effect pipeline — sliders fire far faster than it can run. */
   private scheduleEffectsAndRefresh(item: CanvasItem, immediate = false): void {
     const existing = this.effectsDebounceTimers.get(item.id);
     if (existing) {
@@ -573,6 +612,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.applyEffects(item);
   }
 
+  /** Back to the untouched image: no threshold, no tint, full opacity. */
   resetTransparency(item: CanvasItem): void {
     item.whiteThreshold = 0;
     item.tintStrength = 0;
@@ -598,14 +638,18 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.beginItemDrag(event, item);
   }
 
+  /**
+   * Entry point for every drag inside an item. What a drag means depends on
+   * the active mode: draw the lasso, or pan the content within the viewport.
+   */
   onViewportMouseDown(event: MouseEvent, item: CanvasItem): void {
     if (event.button !== 0) return;
     if (item.perspectiveMode) return;
     const viewport = event.currentTarget as HTMLElement;
     if (!viewport) return;
 
-    // Solange der Bereich noch nicht umrandet ist, zeichnet Ziehen das Lasso.
-    // Sobald das Gitter steht, verschiebt Ziehen wieder ganz normal die Ansicht.
+    // While the area has not been outlined yet, dragging draws the lasso.
+    // Once the grid is up, dragging pans the view again as usual.
     if (item.localTransformMode && !item.localTransform) {
       this.beginLassoDraw(event, item, viewport);
       return;
@@ -653,6 +697,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.bringToFront(item);
   }
 
+  /** Move the item to the end of `items` — that is what paints it on top. */
   bringToFront(item: CanvasItem): void {
     this.setActiveItem(item);
     const idx = this.items.indexOf(item);
@@ -752,7 +797,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (this.warpHandleDrag) {
       const item = this.warpHandleDrag.item;
       this.warpHandleDrag = null;
-      // Nach dem Loslassen immer in voller Auflösung nachziehen
+      // After releasing, always redraw at full resolution
       this.renderLocalTransform(item, false);
       this.cdr.detectChanges();
     }
@@ -794,7 +839,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:keydown.escape')
   onEscapeKey(): void {
-    // Erst die laufende Umrandung verwerfen, sonst den ganzen Modus verlassen
+    // Discard an in-progress outline first, otherwise leave the whole mode
     if (this.lassoDraw) {
       this.lassoDraw = null;
       this.cdr.detectChanges();
@@ -812,6 +857,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.resizeStartW = item.wrapperWidth ?? item.width ?? 600;
   }
 
+  /** Write position straight to the DOM — dragging must not wait for change detection. */
   private applyPosition(item: CanvasItem): void {
     const el = document.getElementById('wrapper-' + item.id);
     if (el) {
@@ -820,6 +866,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
   }
 
+  /** Same as applyPosition, for the width while the resize handle is dragged. */
   private applyWidth(item: CanvasItem): void {
     const el = document.getElementById('wrapper-' + item.id);
     if (el) el.style.width = (item.wrapperWidth ?? item.width) + 'px';
@@ -839,18 +886,18 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Breiten an den verfügbaren Platz angleichen — nach dem Ein-/Ausklappen des
-   * Seitenpanels oder wenn sich die Containerbreite ändert. Neu gerendert wird
-   * in der neuen Auflösung, damit die Darstellung scharf bleibt statt nur
-   * hochskaliert zu werden.
+   * Match item widths to the available space — after the side panel is
+   * collapsed or expanded, or when the container width changes. Items are
+   * re-rendered at the new resolution so they stay sharp instead of merely
+   * being scaled up.
    *
-   * Von Hand eingestellte Breiten bleiben erhalten; sie werden nur gekappt,
-   * wenn der Platz dafür nicht mehr reicht.
+   * Hand-picked widths are kept; they are only capped when the space is no
+   * longer sufficient.
    */
   private async refitItemsToAvailableWidth(): Promise<void> {
     if (!this.items.length) return;
-    // Nicht in laufende Interaktionen hineinrendern: der Griff zieht gerade,
-    // und ein Neu-Rendern würde den Schnappschuss der Bearbeitungsmodi kippen.
+    // Never render into an ongoing interaction: the handle is being dragged,
+    // and a re-render would invalidate the snapshot the edit modes rely on.
     if (this.resizingItem || this.draggingItem) return;
     if (this.items.some(i => i.localTransformMode || i.perspectiveMode)) return;
 
@@ -860,9 +907,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     let changed = false;
 
     for (const item of this.items) {
-      // Von Hand gesetzte Breite bleibt stehen; nur kappen, wenn sie nicht
-      // mehr in den Container passt. Hier wird bewusst nicht neu gerendert —
-      // das Bild würde sonst dauerhaft auf die kleinere Breite heruntergerechnet.
+      // A hand-picked width stays as it is; only cap it when it no longer
+      // fits the container. Deliberately no re-render here — that would
+      // permanently resample the image down to the smaller width.
       if (item.userResized) {
         const current = item.wrapperWidth ?? available;
         if (current <= available) continue;
@@ -871,8 +918,8 @@ export class Collation implements AfterViewInit, OnDestroy {
       }
 
       const target = Math.max(MIN_WIDTH, available);
-      // Unter einem Pixel Unterschied lohnt das Neu-Rendern nicht — und es
-      // verhindert, dass der ResizeObserver sich selbst immer wieder auslöst.
+      // Below one pixel of difference a re-render is not worth it — and it
+      // keeps the ResizeObserver from retriggering itself over and over.
       if (item.width && Math.abs(item.width - target) < 1) continue;
 
       item.width = target;
@@ -882,7 +929,7 @@ export class Collation implements AfterViewInit, OnDestroy {
         await this.renderPDFPage(item);
         this.syncWrapperToCanvasWidth(item);
       } else {
-        // Setzt wrapperWidth selbst, sobald das Bild neu gezeichnet ist
+        // Sets wrapperWidth itself once the image has been redrawn
         this.rerenderImageToFit(item);
       }
     }
@@ -893,7 +940,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
   }
 
-  /** Nur die Anzeigebreite stutzen, die Canvas-Auflösung bleibt unberührt. */
+  /** Trim the display width only; the canvas resolution stays untouched. */
   private clampItemWidth(item: CanvasItem, available: number): boolean {
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
     const base = canvas?.width || item.width;
@@ -906,7 +953,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return true;
   }
 
-  /** Wrapperbreite und Zoom auf die tatsächlich gerenderte Canvasbreite ziehen. */
+  /** Pull wrapper width and zoom onto the canvas width that was actually rendered. */
   private syncWrapperToCanvasWidth(item: CanvasItem): void {
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
     const base = canvas?.width || item.width;
@@ -940,7 +987,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       item.effectsSupported = this.canReadImageData(w, h);
       this.syncWrapperToCanvasWidth(item);
 
-      // Siehe renderPDFPage: das Neuzeichnen setzt die Rohpixel zurück.
+      // See renderPDFPage: redrawing resets the canvas to raw pixels.
       this.reapplyCommittedLocalTransforms(item, canvas);
 
       if (item.effectsSupported) {
@@ -984,6 +1031,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /** Park a newly imported item below everything else instead of on top of it. */
   private getNextYPosition(): number {
     if (this.items.length === 0) return 0;
     return this.items.reduce((maxY, item) => {
@@ -993,6 +1041,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     }, 0) + 10;
   }
 
+  /** Import entry point for the file dialog; PNG, JPG and PDF are accepted. */
   onFileSelected(files: FileList | null): void {
     if (!files || files.length === 0) return;
     const file = files[0];
@@ -1006,6 +1055,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     (document.getElementById('import-file-input') as HTMLInputElement).value = '';
   }
 
+  /** Read an image file, fit it to the available width and draw it. */
   private loadImage(file: File): void {
     this.setLoading(true);
     const id = 'item-' + (++this.itemCounter);
@@ -1061,9 +1111,9 @@ export class Collation implements AfterViewInit, OnDestroy {
         if (item.effectsSupported) {
           item.originalImageData = ctx.getImageData(0, 0, w, h);
           item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
-          // Threshold/Tint werden beim Import nicht mehr automatisch angewendet,
-          // damit z.B. historische Vorlagen unverändert sichtbar bleiben. Der Nutzer
-          // kann den Effekt bei Bedarf manuell über die Regler aktivieren.
+          // Threshold/tint are no longer applied automatically on import so
+          // that e.g. historical sources stay visible unchanged. The user can
+          // switch the effect on via the sliders when needed.
         } else {
           item.originalImageData = undefined;
           console.warn('ImageData übersprungen (zu groß):', w, h);
@@ -1083,6 +1133,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     img.src = item.src!;
   }
 
+  /** Open a PDF via pdf.js; only the current page is ever rendered. */
   private loadPDF(file: File): void {
     this.setLoading(true);
     const reader = new FileReader();
@@ -1132,11 +1183,16 @@ export class Collation implements AfterViewInit, OnDestroy {
     reader.readAsArrayBuffer(file);
   }
 
+  /**
+   * Render the current page onto the item's canvas. Everything the page
+   * carries has to be restored here, because the render starts from raw
+   * pixels: committed perspective, committed warps and the active effects.
+   */
   async renderPDFPage(item: CanvasItem, applyExistingEffects = true): Promise<void> {
     const isFirstRender = item.panX === undefined;
     const page = await item.pdfDoc.getPage(item.currentPage);
 
-    // Stelle sicher: rendern verändert posX/posY nie
+    // Guarantee: rendering never changes posX/posY
     const fixedPosX = item.posX;
     const fixedPosY = item.posY;
 
@@ -1185,17 +1241,17 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.applyPosition(item);
     item.effectsSupported = this.canReadImageData(canvas.width, canvas.height);
 
-    // Übernommene Verformungen gehören zum Seiteninhalt: vor dem Lesen der
-    // Effekt-Basis erneut anwenden, sonst sind sie nach dem Blättern verloren.
+    // Committed warps are part of the page content: re-apply them before the
+    // effect base is read, otherwise they are lost when paging.
     this.reapplyCommittedLocalTransforms(item, canvas);
 
     if (item.effectsSupported) {
       item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       if (!item.effectsApplied) {
         item.effectMode = this.detectRecommendedEffectMode(item.originalImageData);
-        // Threshold/Tint werden beim Import nicht mehr automatisch angewendet,
-        // damit z.B. historische Vorlagen unverändert sichtbar bleiben. Der Nutzer
-        // kann den Effekt bei Bedarf manuell über die Regler aktivieren.
+        // Threshold/tint are no longer applied automatically on import so
+        // that e.g. historical sources stay visible unchanged. The user can
+        // switch the effect on via the sliders when needed.
       }
     } else {
       item.originalImageData = undefined;
@@ -1213,14 +1269,15 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.scheduleLayerStageUpdate();
   }
 
+  /** Kept as a hook; see the note below for why it does nothing. */
   private savePdfPagePosition(item: CanvasItem): void {
-    // Position NICHT mehr seitenabhängig speichern,
-    // damit sie bei Sync/Confirm stabil bleibt.
+    // Deliberately no longer stored per page, so the position stays stable
+    // across sync/confirm.
   }
 
   private restorePdfPagePosition(item: CanvasItem): void {
-    // Keine automatische Positionswiederherstellung pro Seite.
-    // User-Position bleibt immer wie gesetzt.
+    // No automatic per-page position restore. The position the user set
+    // always stays as it is.
   }
 
   private async setPdfPageAndRender(item: CanvasItem, targetPage: number): Promise<void> {
@@ -1228,7 +1285,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     const clamped = Math.max(1, Math.min(item.totalPages, Math.trunc(targetPage)));
     if (clamped === item.currentPage) return;
 
-    // Der Schnappschuss gehört zur alten Seite — Modus vor dem Neurendern beenden
+    // The snapshot belongs to the old page — leave the mode before re-rendering
     if (item.localTransformMode) this.endLocalTransform(item);
 
     item.currentPage = clamped;
@@ -1282,6 +1339,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /** Drop the item and everything hanging off it (timers, drags, blob URL). */
   removeItem(item: CanvasItem): void {
     const timer = this.effectsDebounceTimers.get(item.id);
     if (timer) {
@@ -1301,6 +1359,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.scheduleLayerStageUpdate();
   }
 
+  // ----- Layer list: reordering by drag and drop -----
+
+  /** Start of a drag in the layer list — remember what is being moved. */
   onStackDragStart(event: DragEvent, item: CanvasItem): void {
     if (!event.dataTransfer) return;
     event.stopPropagation();
@@ -1312,6 +1373,10 @@ export class Collation implements AfterViewInit, OnDestroy {
     event.dataTransfer.setData('text/plain', item.id);
   }
 
+  /**
+   * Decide from the pointer position whether the item would land above or
+   * below the hovered row, and preview that with the drop indicator line.
+   */
   onStackDragOver(event: DragEvent, target: CanvasItem): void {
     if (!this.stackDragItem) return;
     event.preventDefault();
@@ -1326,6 +1391,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.stackDropBefore = before;
   }
 
+  /** Drop onto a row reorders relative to it; onto empty space goes to the back. */
   onStackDrop(event: DragEvent, target: CanvasItem | null): void {
     if (!this.stackDragItem) return;
     event.preventDefault();
@@ -1333,7 +1399,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (target) {
       this.reorderRelativeToTarget(this.stackDragItem, target, this.stackDropBefore);
     } else {
-      // Freifläche liegt unterhalb der Liste, also hinter allen Ebenen
+      // Empty space sits below the list, i.e. behind every layer
       this.moveToStackEdge(this.stackDragItem, 'back');
     }
     this.clearStackDragState();
@@ -1354,18 +1420,18 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Ebenenliste für das Panel: vorderste Ebene zuerst. Gezeichnet wird in
-   * `items`-Reihenfolge (das letzte Element liegt oben), die Liste zeigt also
-   * genau die umgekehrte Reihenfolge.
+   * Layer list for the panel: front-most layer first. Painting happens in
+   * `items` order (the last element is on top), so the list shows exactly the
+   * reverse order.
    */
   get layerStackItems(): CanvasItem[] {
     return [...this.items].reverse();
   }
 
   /**
-   * Umsortieren in Listenreihenfolge — `before` meint „optisch oberhalb des
-   * Ziels", also weiter vorne. Erst am Ende wird zurück in die Zeichenreihen-
-   * folge gedreht; in `items` direkt zu rechnen würde jeden Drop spiegeln.
+   * Reorder in list order — `before` means "visually above the target", i.e.
+   * further to the front. Only at the end is it flipped back into painting
+   * order; computing on `items` directly would mirror every drop.
    */
   private reorderRelativeToTarget(item: CanvasItem, target: CanvasItem, before: boolean): void {
     const order = this.layerStackItems;
@@ -1391,7 +1457,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.scheduleLayerStageUpdate();
   }
 
-  /** Abwurf in die Leerfläche der Liste: ganz nach vorn bzw. ganz nach hinten. */
+  /** Drop into the empty area of the list: all the way to the front or back. */
   private moveToStackEdge(item: CanvasItem, edge: 'front' | 'back'): void {
     const currentIndex = this.items.indexOf(item);
     if (currentIndex === -1) return;
@@ -1407,6 +1473,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.scheduleLayerStageUpdate();
   }
 
+  /** Reset drag source and drop preview once the gesture is over. */
   private clearStackDragState(): void {
     this.stackDragItem = null;
     this.stackDropPreviewId = null;
@@ -1417,6 +1484,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return this.items.filter(i => i.type === 'pdf').length;
   }
 
+  /** Page sync: paging one PDF pages every other PDF along with it. */
   toggleSyncPages(): void {
     this.syncPagesEnabled = !this.syncPagesEnabled;
   }
@@ -1434,8 +1502,8 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   toggleUtilityPanel(): void {
     this.isUtilityPanelCollapsed = !this.isUtilityPanelCollapsed;
-    // Erst nach der Aufklapp-Animation (0.25s) messen, sonst steht noch die
-    // alte Breite im Layout.
+    // Measure only after the expand animation (0.25s), otherwise the layout
+    // still reports the old width.
     setTimeout(() => {
       this.scheduleLayerStageUpdate();
       this.refitItemsToAvailableWidth();
@@ -1443,8 +1511,8 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Beim Ziehen des Fensterrands feuert der ResizeObserver pro Frame — das
-   * Neu-Rendern erst anstoßen, wenn die Größe einen Moment stillsteht.
+   * While the window edge is dragged the ResizeObserver fires every frame —
+   * only kick off the re-render once the size has settled for a moment.
    */
   private scheduleRefit(): void {
     if (this.refitTimer) clearTimeout(this.refitTimer);
@@ -1463,6 +1531,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     }, 60);
   }
 
+  /** Keep the mini map proportional to the workspace it represents. */
   private updateLayerStageSize(): void {
     if (!this.captureEl) return;
     const capture = this.captureEl.nativeElement;
@@ -1474,6 +1543,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.layerStageHeight = Math.max(240, Math.round(Math.max(captureHeight, workspaceHeight) / this.LAYER_SCALE));
   }
 
+  /** Downscale the canvas into the thumbnail shown in the mini map. */
   private updateLayerPreviewFromCanvas(item: CanvasItem, source: HTMLCanvasElement): void {
     if (!source.width || !source.height || typeof document === 'undefined') return;
     const previewWidth = Math.max(24, Math.round(source.width / this.LAYER_SCALE));
@@ -1496,6 +1566,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
   }
 
+  // ----- Zoom and pan inside an item -----
+
+  /** Keep the zoom factor inside the supported range. */
   private clampZoom(value: number): number {
     const numeric = Number.isFinite(value) ? value : 1;
     return numeric <= 0 ? 0.01 : numeric;
@@ -1517,13 +1590,17 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     item.zoom = next;
 
-    // Position exakt beibehalten (kein Re-Ankern auf Viewport-Mitte)
+    // Keep the position exactly (no re-anchoring to the viewport centre)
     item.panX = item.panX ?? 0;
     item.panY = item.panY ?? 0;
 
     this.clampPanToBounds(item);
   }
 
+  /**
+   * CSS transform of the canvas: pan plus zoom, and on top of that the
+   * committed perspective matrix when the item carries one.
+   */
   getZoomTransform(item: CanvasItem): string {
     const scale = this.getZoomScale(item);
     const panX = item.panX ?? 0;
@@ -1587,6 +1664,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return document.getElementById('viewport-' + item.id) as HTMLElement | null;
   }
 
+  /** Only pan when the scaled content actually exceeds the viewport. */
   private canPanWithinViewport(item: CanvasItem, viewport: HTMLElement): boolean {
     const zoom = this.getZoomScale(item);
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
@@ -1605,11 +1683,15 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   private clampPanToBounds(item: CanvasItem, viewport?: HTMLElement): void {
-    // absichtlich ohne Begrenzung
+    // intentionally unbounded
     item.panX = item.panX ?? 0;
     item.panY = item.panY ?? 0;
   }
 
+  /**
+   * Hold the content inside the viewport: centred while it is smaller, and
+   * clamped to the edges once it is larger.
+   */
   private constrainPan(
     item: CanvasItem,
     panX: number,
@@ -1619,6 +1701,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return { x: panX, y: panY };
   }
 
+  /** Re-centre the content, e.g. after the item has been re-rendered. */
   private resetItemPan(item: CanvasItem): void {
     const viewport = this.getViewportEl(item);
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
@@ -1633,7 +1716,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     const scaledWidth = (canvas.width || item.width || viewport.clientWidth) * zoom;
     const scaledHeight = (canvas.height || item.height || viewport.clientHeight) * zoom;
 
-    // Inhalt bei Start zentrieren (wenn kleiner als Viewport), sonst bei 0 lassen
+    // Centre the content initially (when smaller than the viewport), else keep 0
     item.panX = scaledWidth < viewport.clientWidth
       ? Math.round((viewport.clientWidth - scaledWidth) / 2)
       : 0;
@@ -1646,6 +1729,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   // ===== PERSPECTIVE TRANSFORM =====
 
+  /** Start the handles at the four image corners, i.e. with no distortion. */
   private initPerspectiveCorners(item: CanvasItem): PerspectiveCorners {
     const w = item.width ?? 0;
     const h = item.height ?? 0;
@@ -1666,8 +1750,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     };
   }
 
+  /** Enter or leave perspective mode; discards an uncommitted distortion. */
   togglePerspective(item: CanvasItem): void {
-    // Die beiden Verzerrungs-Werkzeuge schließen sich gegenseitig aus
+    // The two distortion tools are mutually exclusive
     if (!item.perspectiveMode && item.localTransformMode) {
       this.cancelLocalTransform(item);
     }
@@ -1682,6 +1767,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /** Drop the committed perspective of this item (and of this page for PDFs). */
   resetPerspective(item: CanvasItem): void {
     item.perspectiveCorners = undefined;
     item.committedPerspectiveCorners = undefined;
@@ -1694,6 +1780,10 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /**
+   * Commit the corner positions. The distortion stays a CSS transform — the
+   * pixels are untouched — and is stored per page for PDFs so paging keeps it.
+   */
   async confirmPerspective(item: CanvasItem): Promise<void> {
     if (!item.perspectiveCorners || !item.width || !item.height) return;
 
@@ -1748,6 +1838,10 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.perspHandleDrag = { item, corner, viewport };
   }
 
+  /**
+   * 3×3 homography mapping the four src corners onto the dst corners. Solved
+   * with Gauss-Jordan over the 8×9 system; h33 is fixed to 1.
+   */
   private computeHomography(src: [number, number][], dst: [number, number][]): number[] {
     // Build augmented 8×9 matrix for Gauss-Jordan (h33 fixed to 1)
     const M: number[][] = [];
@@ -1787,18 +1881,22 @@ export class Collation implements AfterViewInit, OnDestroy {
     );
   }
 
-  // ===== LOKALE TRANSFORMATION (Lasso + Verformungsgitter) =====
+  // ===== LOCAL TRANSFORMATION (lasso + warp grid) =====
   //
-  // Ablauf: Bereich frei umranden → Gitter erscheint → Punkte ziehen → übernehmen.
+  // Flow: freely outline an area → the grid appears → drag points → apply.
   //
-  // Die Verformung entsteht aus einem Verschiebungsfeld, das pro Gitterzelle
-  // stückweise-affin interpoliert wird (zwei Dreiecke je Zelle). Dieses Feld wird
-  // mit einer aus dem Lasso gewonnenen Maske multipliziert: 1 im Kern, weich auf 0
-  // zum Rand hin. Dadurch bleibt außerhalb des Lassos garantiert alles unverändert
-  // und am Übergang entsteht keine sichtbare Kante.
+  // The warp comes from a displacement field that is interpolated piecewise-
+  // affinely per grid cell (two triangles per cell). That field is multiplied
+  // by a mask derived from the lasso: 1 in the core, falling softly to 0
+  // towards the edge. This guarantees that everything outside the lasso stays
+  // untouched and that no visible seam appears at the transition.
 
-  // ----- Modus betreten / verlassen -----
+  // ----- Entering / leaving the mode -----
 
+  /**
+   * Enter the mode and take the snapshot that preview and cancel work from.
+   * Leaving it again discards everything that was not committed.
+   */
   toggleLocalTransform(item: CanvasItem): void {
     if (item.localTransformMode) {
       this.cancelLocalTransform(item);
@@ -1812,7 +1910,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       return;
     }
 
-    // Immer nur ein Element gleichzeitig bearbeiten — hält Esc eindeutig
+    // Only ever edit one item at a time — keeps Esc unambiguous
     this.items.forEach(other => {
       if (other !== item && other.localTransformMode) this.cancelLocalTransform(other);
     });
@@ -1825,7 +1923,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
-  /** Verwirft die Verformung und stellt den Stand beim Betreten wieder her. */
+  /** Discards the warp and restores the state from when the mode was entered. */
   cancelLocalTransform(item: CanvasItem): void {
     this.restoreLocalTransformSnapshot(item);
     this.endLocalTransform(item);
@@ -1842,6 +1940,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /** Put the snapshot back on the canvas, undoing the live preview. */
   private restoreLocalTransformSnapshot(item: CanvasItem): void {
     const snapshot = item._localTransformSrc;
     if (!snapshot) return;
@@ -1852,7 +1951,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     ctx.putImageData(snapshot, 0, 0);
   }
 
-  // ----- Schritt 1: Bereich umranden -----
+  // ----- Step 1: outline the area -----
 
   private beginLassoDraw(event: MouseEvent, item: CanvasItem, viewport: HTMLElement): void {
     event.preventDefault();
@@ -1866,6 +1965,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /** Collect outline vertices, thinned out by a minimum step distance. */
   private appendLassoPoint(event: MouseEvent): void {
     const draw = this.lassoDraw;
     if (!draw) return;
@@ -1887,22 +1987,26 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.lassoDraw = null;
     if (!draw) return;
 
-    // Zu kleine oder entartete Umrandungen still verwerfen — der Nutzer
-    // bleibt in Schritt 1 und zeichnet einfach neu.
+    // Silently discard outlines that are too small or degenerate — the user
+    // stays in step 1 and simply draws again.
     const transform = this.buildLocalTransform(draw.item, draw.points);
     if (transform) draw.item.localTransform = transform;
     this.cdr.detectChanges();
   }
 
-  /** Zurück zu Schritt 1, ohne den Modus zu verlassen. */
+  /** Back to step 1 without leaving the mode. */
   redrawLocalTransformLasso(item: CanvasItem): void {
     this.restoreLocalTransformSnapshot(item);
     item.localTransform = undefined;
     this.cdr.detectChanges();
   }
 
-  // ----- Schritt 2: Gitter aufbauen und bedienen -----
+  // ----- Step 2: build and operate the grid -----
 
+  /**
+   * Turn a finished outline into a warp: bounding box, grid across it, and a
+   * feather width derived from the size of the area. Null when degenerate.
+   */
   private buildLocalTransform(item: CanvasItem, lasso: Point2D[]): LocalTransform | null {
     if (lasso.length < 3) return null;
 
@@ -1930,7 +2034,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return transform;
   }
 
-  /** Gitter gleichmäßig über die Lasso-Box legen, Verschiebung auf null. */
+  /** Lay the grid evenly over the lasso box, with zero displacement. */
   private resetWarpGrid(transform: LocalTransform): void {
     const { minX, minY, maxX, maxY } = transform.bounds;
     const points: WarpPoint[][] = [];
@@ -1951,15 +2055,15 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Arbeitsbereich = Lasso-Box zuzüglich Feather-Rand, auf das Bild geclippt.
-   * Der Rand ist nötig, damit die Weichzeichnung der Maske am Polygonrand nicht
-   * gegen die Array-Kante läuft. Invalidiert die zwischengespeicherte Maske.
+   * Working region = lasso box plus feather margin, clipped to the image. The
+   * margin is needed so that blurring the mask at the polygon edge does not
+   * run into the array boundary. Invalidates the cached mask.
    */
   private updateLocalTransformRegion(item: CanvasItem, transform: LocalTransform): void {
     const { w: imgW, h: imgH } = this.getImagePixelSize(item);
 
-    // Feather nie breiter als ein Drittel der kürzeren Seite: sonst erreicht die
-    // Maske im Kern nie 1 und die Verformung wäre überall gedämpft.
+    // Never let the feather exceed a third of the shorter side: otherwise the
+    // mask never reaches 1 in the core and the warp would be damped everywhere.
     const shortSide = Math.min(
       transform.bounds.maxX - transform.bounds.minX,
       transform.bounds.maxY - transform.bounds.minY
@@ -1976,6 +2080,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     transform.mask = undefined;
   }
 
+  /** Begin dragging a grid point; the preview follows in onMouseMove. */
   onWarpHandleDown(event: MouseEvent, item: CanvasItem, row: number, col: number): void {
     event.preventDefault();
     event.stopPropagation();
@@ -1991,7 +2096,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     };
   }
 
-  /** Doppelklick setzt genau diesen Punkt in seine Ausgangslage zurück. */
+  /** Double-click resets exactly this point to its original place. */
   onWarpHandleDblClick(event: MouseEvent, item: CanvasItem, row: number, col: number): void {
     event.preventDefault();
     event.stopPropagation();
@@ -2004,6 +2109,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /** Put every grid point back, keeping the outline as it is. */
   resetLocalTransformGrid(item: CanvasItem): void {
     const transform = item.localTransform;
     if (!transform) return;
@@ -2012,13 +2118,14 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /** Switch the grid to n×n points — a finer grid warps more locally. */
   setLocalTransformDensity(item: CanvasItem, value: string): void {
     const transform = item.localTransform;
     const density = Number(value);
     if (!transform || !Number.isFinite(density) || density === transform.rows) return;
 
-    // Vorhandene Verformung auf das neue Gitter übertragen, damit ein
-    // Dichtewechsel die bisherige Arbeit nicht verwirft.
+    // Carry the existing warp over to the new grid so that changing the
+    // density does not throw away the work done so far.
     const previousPoints = transform.points;
     const previousBounds = transform.bounds;
 
@@ -2038,6 +2145,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /** Width of the soft transition at the edge of the area. */
   setLocalTransformFeather(item: CanvasItem, value: string): void {
     const transform = item.localTransform;
     const feather = Number(value);
@@ -2048,6 +2156,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.scheduleLocalTransformPreview(item, true);
   }
 
+  /** Upper bound for the slider, see updateLocalTransformRegion. */
   getLocalTransformMaxFeather(item: CanvasItem): number {
     const transform = item.localTransform;
     if (!transform) return 2;
@@ -2058,7 +2167,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return Math.max(2, Math.floor(shortSide / 3));
   }
 
-  /** Verschiebung des Feldes an einer beliebigen Bildposition (reguläres src-Gitter). */
+  /** Displacement of the field at an arbitrary image position (regular src grid). */
   private sampleGridDisplacement(
     points: WarpPoint[][],
     bounds: LocalTransform['bounds'],
@@ -2095,13 +2204,13 @@ export class Collation implements AfterViewInit, OnDestroy {
     };
   }
 
-  // ----- Maske aus dem Lasso -----
+  // ----- Mask derived from the lasso -----
 
   /**
-   * 1 im Kern des Lassos, weich auf 0 zum Rand. Die Polygonfläche wird gerastert,
-   * weichgezeichnet und anschließend so remappt, dass der Verlauf vollständig
-   * INNERHALB des Lassos liegt (Rand → 0). Hängt nur an Lasso und Feather und wird
-   * deshalb zwischengespeichert — pro Frame läuft nur noch die Warp-Schleife.
+   * 1 in the core of the lasso, falling softly to 0 at the edge. The polygon
+   * area is rasterised, blurred and then remapped so the gradient lies
+   * entirely INSIDE the lasso (edge → 0). It depends only on lasso and
+   * feather and is therefore cached — per frame only the warp loop remains.
    */
   private getLocalTransformMask(transform: LocalTransform): Float32Array | null {
     if (transform.mask) return transform.mask;
@@ -2133,7 +2242,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     const mask = new Float32Array(coverage.length);
     for (let i = 0; i < mask.length; i++) {
-      // Der Polygonrand liegt nach dem Blur bei ~0.5 — auf 0 schieben, Kern auf 1 strecken
+      // After the blur the polygon edge sits at ~0.5 — push it to 0, stretch the core to 1
       const v = Math.max(0, Math.min(1, (blurred[i] - 0.5) * 2));
       mask[i] = v * v * (3 - 2 * v);   // Smoothstep: Ableitung 0 an beiden Enden, keine Kante
     }
@@ -2142,12 +2251,13 @@ export class Collation implements AfterViewInit, OnDestroy {
     return mask;
   }
 
-  // ----- Pixel-Verformung -----
+  // ----- Pixel warping -----
 
   /**
-   * Bildet `src` über das Gitter nach `dst` ab. Je Zielpixel wird die Quellposition
-   * stückweise-affin aus der umgebenden Zelle bestimmt und dann per Maske gegen die
-   * unveränderte Position geblendet. `step` > 1 rendert in Blöcken (flüssiges Ziehen).
+   * Maps `src` through the grid into `dst`. For every target pixel the source
+   * position is derived piecewise-affinely from the surrounding cell and then
+   * blended against the unchanged position via the mask. `step` > 1 renders in
+   * blocks (keeps dragging smooth).
    */
   private warpThroughGrid(src: ImageData, dst: ImageData, transform: LocalTransform, step: number): void {
     const mask = this.getLocalTransformMask(transform);
@@ -2189,7 +2299,7 @@ export class Collation implements AfterViewInit, OnDestroy {
               continue;
             }
 
-            // Maske blendet zwischen unverändert (0) und voll verformt (1)
+            // The mask blends between unchanged (0) and fully warped (1)
             this.sampleBilinear(src, ox + (sx - ox) * weight, oy + (sy - oy) * weight, rgba);
 
             for (let by = 0; by < step && oy + by <= maxY; by++) {
@@ -2207,7 +2317,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
   }
 
-  /** Baryzentrische Koordinaten von (px,py) im Dreieck a-b-c; false wenn außerhalb. */
+  /** Barycentric coordinates of (px,py) in triangle a-b-c; false when outside. */
   private barycentric(
     px: number, py: number,
     ax: number, ay: number,
@@ -2229,6 +2339,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return true;
   }
 
+  /** Bilinear sample at a fractional position — keeps warped edges smooth. */
   private sampleBilinear(src: ImageData, sx: number, sy: number, out: Float64Array): void {
     const w = src.width;
     const h = src.height;
@@ -2252,8 +2363,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
   }
 
-  // ----- Vorschau -----
+  // ----- Preview -----
 
+  /** At most one preview render per frame while a point is being dragged. */
   private scheduleLocalTransformPreview(item: CanvasItem, fast: boolean): void {
     this.cdr.detectChanges();
     if (this.localTransformPreviewScheduled) return;
@@ -2264,7 +2376,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     });
   }
 
-  /** Verformt den Schnappschuss und schreibt das Ergebnis direkt ins sichtbare Canvas. */
+  /** Warps the snapshot and writes the result straight into the visible canvas. */
   private renderLocalTransform(item: CanvasItem, fast: boolean): void {
     const src = item._localTransformSrc;
     const transform = item.localTransform;
@@ -2281,8 +2393,13 @@ export class Collation implements AfterViewInit, OnDestroy {
     ctx.putImageData(out, 0, 0);
   }
 
-  // ----- Übernehmen -----
+  // ----- Applying -----
 
+  /**
+   * Bake the warp into the canvas. Unlike the perspective transform this
+   * really does change the pixels, so the effect base is warped along with it
+   * and the warp is recorded for later re-renders.
+   */
   async confirmLocalTransform(item: CanvasItem): Promise<void> {
     const src = item._localTransformSrc;
     const transform = item.localTransform;
@@ -2300,7 +2417,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
 
     this.setLoading(true);
-    // Einen Tick warten, damit der Spinner vor der Rechenlast sichtbar wird
+    // Wait a tick so the spinner becomes visible before the heavy work starts
     await new Promise<void>(resolve => setTimeout(resolve, 0));
 
     try {
@@ -2308,8 +2425,8 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.warpThroughGrid(src, warped, transform, 1);
       ctx.putImageData(warped, 0, 0);
 
-      // Effekt-Basis mitverformen, damit Schwellwert/Farbe danach weiterhin
-      // vom richtigen Ausgangsbild aus rechnen.
+      // Warp the effect base along with it so threshold/tint keep computing
+      // from the correct source image afterwards.
       const base = item.originalImageData;
       if (base && base.width === src.width && base.height === src.height) {
         const warpedBase = new ImageData(new Uint8ClampedArray(base.data), base.width, base.height);
@@ -2321,8 +2438,8 @@ export class Collation implements AfterViewInit, OnDestroy {
         );
       }
 
-      // Merken, damit die Verformung ein Neu-Rendern (Seitenwechsel, Resize)
-      // übersteht — auf dem Canvas allein würde sie dabei verworfen.
+      // Remember it so the warp survives a re-render (page change, resize) —
+      // living on the canvas alone it would be discarded.
       this.rememberLocalTransform(item, transform, canvas.width, canvas.height);
     } finally {
       this.setLoading(false);
@@ -2331,15 +2448,16 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.endLocalTransform(item);
   }
 
+  /** Has any grid point actually been moved? */
   private hasLocalTransformEdits(transform: LocalTransform): boolean {
     return transform.points.some(row =>
       row.some(p => p.dstX !== p.srcX || p.dstY !== p.srcY)
     );
   }
 
-  // ----- Übernommene Verformungen aufbewahren und erneut anwenden -----
+  // ----- Keeping committed warps and re-applying them -----
 
-  /** Verformungen des aktuellen Stands: beim PDF seitenweise, beim Bild pro Element. */
+  /** Warps for the current state: per page for a PDF, per item for an image. */
   private getCommittedLocalTransforms(item: CanvasItem): CommittedLocalTransform[] {
     if (item.type === 'pdf') {
       return item.committedLocalTransformsByPage?.get(item.currentPage) ?? [];
@@ -2347,6 +2465,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return item.committedLocalTransforms ?? [];
   }
 
+  /** Store a committed warp — per page for PDFs, per item for images. */
   private rememberLocalTransform(
     item: CanvasItem,
     transform: LocalTransform,
@@ -2372,6 +2491,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     item.committedLocalTransforms = [...(item.committedLocalTransforms ?? []), entry];
   }
 
+  /** Forget the warps of the current state, e.g. on 'restore original'. */
   private clearCommittedLocalTransforms(item: CanvasItem): void {
     if (item.type === 'pdf') {
       item.committedLocalTransformsByPage?.delete(item.currentPage);
@@ -2380,7 +2500,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     item.committedLocalTransforms = undefined;
   }
 
-  /** Tiefe Kopie ohne Maske — die Maske wird bei Bedarf neu berechnet. */
+  /** Deep copy without the mask — the mask is recomputed on demand. */
   private cloneLocalTransform(transform: LocalTransform): LocalTransform {
     return {
       lasso: transform.lasso.map(p => ({ x: p.x, y: p.y })),
@@ -2394,9 +2514,9 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Übernommene Verformung auf die aktuelle Canvasgröße umrechnen. Eine Seite
-   * kann nach Resize oder Blättern in einer anderen Auflösung gerendert werden
-   * als beim Übernehmen; die Koordinaten liegen aber in Pixeln von damals.
+   * Rescale a committed warp to the current canvas size. After a resize or a
+   * page change a page may be rendered at a different resolution than when
+   * the warp was applied, while its coordinates are in the pixels of back then.
    */
   private scaleCommittedLocalTransform(
     item: CanvasItem,
@@ -2430,9 +2550,9 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Nach einem Neu-Rendern stehen auf dem Canvas wieder die Rohpixel. Hier
-   * werden die übernommenen Verformungen in Übernahme-Reihenfolge erneut
-   * darübergelegt, bevor irgendjemand die Effekt-Basis liest.
+   * After a re-render the canvas holds the raw pixels again. This lays the
+   * committed warps back on top, in the order they were applied, before
+   * anyone reads the effect base.
    */
   private reapplyCommittedLocalTransforms(item: CanvasItem, canvas: HTMLCanvasElement): void {
     const committedList = this.getCommittedLocalTransforms(item);
@@ -2460,8 +2580,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (applied) ctx.putImageData(current, 0, 0);
   }
 
-  // ----- Geometrie für das Template -----
+  // ----- Geometry for the template -----
 
+  /** Size of the canvas bitmap — the coordinate space every warp lives in. */
   private getImagePixelSize(item: CanvasItem): { w: number; h: number } {
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
     return {
@@ -2470,6 +2591,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     };
   }
 
+  /** Screen coordinates → image pixels, undoing pan and zoom. */
   private viewportPointToImage(
     item: CanvasItem,
     viewport: HTMLElement,
@@ -2484,12 +2606,13 @@ export class Collation implements AfterViewInit, OnDestroy {
     };
   }
 
+  /** Keep a point inside the image so the outline cannot leave it. */
   private clampToImage(item: CanvasItem, p: Point2D): Point2D {
     const { w, h } = this.getImagePixelSize(item);
     return { x: Math.max(0, Math.min(w, p.x)), y: Math.max(0, Math.min(h, p.y)) };
   }
 
-  /** Lasso — fertig oder gerade in Arbeit — als SVG-Punkteliste in Bildschirmkoordinaten. */
+  /** Lasso — finished or in progress — as an SVG point list in screen coordinates. */
   getLassoPoints(item: CanvasItem): string {
     const points = this.lassoDraw?.item === item
       ? this.lassoDraw.points
@@ -2502,6 +2625,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return points.map(p => `${panX + p.x * zoom},${panY + p.y * zoom}`).join(' ');
   }
 
+  /** Grid as SVG polylines in screen coordinates, for the overlay. */
   getWarpGridLines(item: CanvasItem): string[] {
     const transform = item.localTransform;
     if (!transform) return [];
@@ -2521,6 +2645,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return lines;
   }
 
+  /** Draggable grid points in screen coordinates; `moved` styles the used ones. */
   getWarpHandles(item: CanvasItem): { row: number; col: number; x: number; y: number; moved: boolean }[] {
     const transform = item.localTransform;
     if (!transform) return [];
@@ -2545,6 +2670,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return handles;
   }
 
+  /** Instruction text of the mode bar, depending on the step. */
   getLocalTransformHint(item: CanvasItem): string {
     if (!item.localTransform) {
       return 'Draw a line around the area you want to straighten.';
@@ -2552,18 +2678,22 @@ export class Collation implements AfterViewInit, OnDestroy {
     return 'Drag points to warp · double-click a point to reset it · drag empty space to pan the view.';
   }
 
+  /**
+   * Back to the imported state: drop perspective and committed warps, reload
+   * the source and redetermine the effect defaults from it.
+   */
   async restoreOriginalImage(item: CanvasItem): Promise<void> {
     if (item.localTransformMode) this.endLocalTransform(item);
     item.perspectiveMode = false;
     item.perspectiveCorners = undefined;
     item.committedPerspectiveCorners = undefined;
-    // Vor dem Neuzeichnen leeren, sonst würden sie gleich wieder aufgetragen.
+    // Clear before redrawing, otherwise they would be laid on again right away.
     this.clearCommittedLocalTransforms(item);
 
     if (item.type === 'pdf') {
       item.committedPerspectiveByPage?.delete(item.currentPage);
 
-      // Seite neu laden (roh), danach Effekte neu bestimmen und anwenden
+      // Reload the page (raw), then re-detect and apply the effects
       await this.renderPDFPage(item, false);
 
       const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
@@ -2614,7 +2744,16 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  // ----- Export -----
+
+  /** Not implemented yet — the sidebar entry is already wired up to it. */
   exportAsImageProject(): void {}
+
+  /**
+   * Export the workspace as a PDF, one output page per PDF page. Every item
+   * is paged along, rendered and composited, and the page that was open
+   * before is restored at the end.
+   */
   async exportAsPDF(): Promise<void> {
     if (!this.items.length) {
       alert('Es gibt keine Elemente zum Exportieren.');
@@ -2683,14 +2822,14 @@ export class Collation implements AfterViewInit, OnDestroy {
         return exportCanvas;
       };
 
-      // Bestimme Anzahl der zu exportierenden Seiten:
-      // - wenn PDFs vorhanden: max Seitenzahl aller PDFs
-      // - sonst: 1 Seite (nur Bilder)
+      // Determine how many pages to export:
+      // - if PDFs are present: the maximum page count across all PDFs
+      // - otherwise: a single page (images only)
       const totalExportPages = pdfItems.length
         ? Math.max(...pdfItems.map(item => item.totalPages))
         : 1;
 
-      // Erste Seite vorbereiten (für Orientierung)
+      // Prepare the first page (determines the orientation)
       if (pdfItems.length) {
         for (const item of pdfItems) {
           item.currentPage = Math.min(1, item.totalPages);
@@ -2776,7 +2915,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       console.error(err);
       alert('PDF-Export fehlgeschlagen.');
     } finally {
-      // Ursprüngliche Seite wiederherstellen
+      // Restore the page that was open before the export
       await Promise.all(
         pdfItems.map(async item => {
           const originalPage = originalPages.get(item.id);
@@ -2790,8 +2929,13 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.cdr.detectChanges();
     }
   }
+
+  /** Not implemented yet — the sidebar entry is already wired up to it. */
   exportAsSingleImage(): void {}
 
+  // ----- Low-level pixel helpers -----
+
+  /** Convolution with a 3×3 sharpening kernel. */
   private applySharpen(source: Uint8ClampedArray, width: number, height: number, kernelOverride?: number[]): Uint8ClampedArray {
     const result = new Uint8ClampedArray(source);
     const kernel = kernelOverride ?? this.SHARPEN_KERNEL;
@@ -2818,6 +2962,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return result;
   }
 
+  /** 3×3 box blur over RGBA — used to soften the alpha edges. */
   private applyBoxBlur(source: Uint8ClampedArray, width: number, height: number): Uint8ClampedArray {
     const result = new Uint8ClampedArray(source);
     const stride = width * 4;
@@ -2841,6 +2986,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return result;
   }
 
+  /** Gaussian blur on a grayscale plane. */
   private applyGaussianBlurGray(gray: Float32Array, width: number, height: number): Float32Array {
     const result = new Float32Array(gray.length);
     // Gaussian 3×3 kernel (σ≈1): [1,2,1; 2,4,2; 1,2,1] / 16
@@ -2905,6 +3051,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return result;
   }
 
+  /** Raise saturation in HSL space while keeping hue and lightness. */
   private boostSaturation(r: number, g: number, b: number, factor: number): [number, number, number] {
     const rn = r / 255;
     const gn = g / 255;
@@ -2965,6 +3112,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     return p;
   }
 
+  /** Contrast curve around mid gray (128). */
   private applyContrast(value: number, contrast: number): number {
     const normalized = value / 255 - 0.5;
     return Math.max(0, Math.min(255, Math.round((normalized * contrast + 0.5) * 255)));

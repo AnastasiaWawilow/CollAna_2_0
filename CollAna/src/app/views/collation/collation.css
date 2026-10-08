@@ -138,7 +138,7 @@
   box-sizing: border-box;
 }
 
-/* ===== TOOLBAR — original dunkel ===== */
+/* ===== TOOLBAR — original dark ===== */
 .canvas-item-toolbar {
   cursor: grab;
   display: flex;
@@ -184,7 +184,7 @@
   margin: 0 2px;
 }
 
-/* ===== THRESHOLD-BAR — weißer Hintergrund, feste Höhe ===== */
+/* ===== THRESHOLD BAR — white background, fixed height ===== */
 .threshold-bar {
   background: #ffffff;
   border-radius: 4px;
@@ -197,7 +197,7 @@
   box-sizing: border-box;
 }
 
-/* ===== TINT-BAR — weißer Hintergrund, feste Höhe ===== */
+/* ===== TINT BAR — white background, fixed height ===== */
 .tint-bar {
   background: #ffffff;
   border-radius: 4px;
@@ -286,7 +286,7 @@
   border-radius: 2px;
 }
 
-/* ===== ENTFERNEN-BUTTON ===== */
+/* ===== REMOVE BUTTON ===== */
 .btn-remove {
   background: transparent;
   border: 1px solid rgba(214, 194, 122, 0.3);
@@ -333,7 +333,7 @@
   background: rgba(214, 194, 122, 0.1);
 }
 
-/* ===== PDF-STEUERELEMENTE ===== */
+/* ===== PDF CONTROLS ===== */
 .pdf-controls {
   display: flex;
   align-items: center;
@@ -363,7 +363,7 @@
   background: rgba(214, 194, 122, 0.1);
 }
 
-/* ===== SEITENZAHL-INPUT ===== */
+/* ===== PAGE NUMBER INPUT ===== */
 .page-input {
   width: 44px;
   text-align: center;
@@ -612,7 +612,7 @@
   border-top-right-radius: 9px;
 }
 
-/* Farbakzent nur unter der Navbar/Toolbar */
+/* Colour accent only below the navbar/toolbar */
 .canvas-item-toolbar {
   border-bottom: 1px solid transparent;
   transition: border-bottom-color 0.18s ease, box-shadow 0.18s ease;
@@ -622,7 +622,7 @@
   border-bottom: 2px solid var(--item-tint, #d6c27a);
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
 }
-/* ===== RESIZE-HANDLE ===== */
+/* ===== RESIZE HANDLE ===== */
 .resize-handle {
   position: absolute;
   top: 0;
@@ -967,8 +967,8 @@
   font-size: 0.85rem;
 }
 
-/* Reihenfolge kommt aus `layerStackItems` (vorderste Ebene zuerst) — nicht
-   per column-reverse drehen, sonst laufen Drop-Ziel und Index auseinander. */
+/* Order comes from `layerStackItems` (front-most layer first) — do not flip
+   it with column-reverse, or drop target and index drift apart. */
 .stack-list {
   display: flex;
   flex-direction: column;
@@ -1204,7 +1204,7 @@
 }
 
 
-/* ===== LOKALE TRANSFORMATION (Lasso + Gitter) ===== */
+/* ===== LOCAL TRANSFORMATION (lasso + grid) ===== */
 
 .lt-bar {
   display: flex;
@@ -1265,7 +1265,7 @@
   background: rgba(200, 80, 80, 0.12);
 }
 
-/* ----- Modus-Leiste unter der Toolbar ----- */
+/* ----- Mode bar below the toolbar ----- */
 .lt-modebar {
   display: flex;
   align-items: center;
@@ -1343,7 +1343,7 @@
   cursor: pointer;
 }
 
-/* ----- Overlay im Canvas ----- */
+/* ----- Overlay inside the canvas ----- */
 .canvas-viewport.lt-drawing {
   cursor: crosshair !important;
 }
@@ -1380,7 +1380,7 @@
   background: #fff;
 }
 
-/* Bereits verschobene Punkte heben sich ab */
+/* Points that have already been moved stand out */
 .lt-handle.is-moved {
   background: currentColor;
   box-shadow:
