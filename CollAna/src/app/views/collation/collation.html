@@ -478,7 +478,7 @@
                   <span>Import files to manage layers.</span>
                 </div>
               } @else {
-                @for (item of items; track item.id; let idx = $index) {
+                @for (item of layerStackItems; track item.id; let idx = $index) {
                   <div
                     class="stack-list-item"
                     draggable="true"

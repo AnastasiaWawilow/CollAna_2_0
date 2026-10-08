@@ -1243,7 +1243,8 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (target) {
       this.reorderRelativeToTarget(this.stackDragItem, target, this.stackDropBefore);
     } else {
-      this.insertItemAt(this.stackDragItem, this.items.length);
+      // Freifläche liegt unterhalb der Liste, also hinter allen Ebenen
+      this.moveToStackEdge(this.stackDragItem, 'back');
     }
     this.clearStackDragState();
     this.cdr.detectChanges();
@@ -1262,12 +1263,27 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.clearStackDragState();
   }
 
+  /**
+   * Ebenenliste für das Panel: vorderste Ebene zuerst. Gezeichnet wird in
+   * `items`-Reihenfolge (das letzte Element liegt oben), die Liste zeigt also
+   * genau die umgekehrte Reihenfolge.
+   */
+  get layerStackItems(): CanvasItem[] {
+    return [...this.items].reverse();
+  }
+
+  /**
+   * Umsortieren in Listenreihenfolge — `before` meint „optisch oberhalb des
+   * Ziels", also weiter vorne. Erst am Ende wird zurück in die Zeichenreihen-
+   * folge gedreht; in `items` direkt zu rechnen würde jeden Drop spiegeln.
+   */
   private reorderRelativeToTarget(item: CanvasItem, target: CanvasItem, before: boolean): void {
-    const dragIndex = this.items.indexOf(item);
-    const targetIndex = this.items.indexOf(target);
+    const order = this.layerStackItems;
+    const dragIndex = order.indexOf(item);
+    const targetIndex = order.indexOf(target);
     if (dragIndex === -1 || targetIndex === -1) return;
 
-    const [element] = this.items.splice(dragIndex, 1);
+    const [element] = order.splice(dragIndex, 1);
     if (!element) return;
 
     let newIndex = targetIndex;
@@ -1277,25 +1293,27 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (!before) {
       newIndex += 1;
     }
-    newIndex = Math.max(0, Math.min(newIndex, this.items.length));
+    newIndex = Math.max(0, Math.min(newIndex, order.length));
 
-    this.items.splice(newIndex, 0, element);
+    order.splice(newIndex, 0, element);
+    this.items = order.reverse();
+    this.syncActiveFlags();
     this.scheduleLayerStageUpdate();
   }
 
-  private insertItemAt(item: CanvasItem, targetIndex: number): void {
+  /** Abwurf in die Leerfläche der Liste: ganz nach vorn bzw. ganz nach hinten. */
+  private moveToStackEdge(item: CanvasItem, edge: 'front' | 'back'): void {
     const currentIndex = this.items.indexOf(item);
     if (currentIndex === -1) return;
 
     const [element] = this.items.splice(currentIndex, 1);
     if (!element) return;
 
-    let newIndex = Math.min(Math.max(targetIndex, 0), this.items.length);
-    if (currentIndex < targetIndex && targetIndex <= this.items.length) {
-      newIndex = Math.max(0, newIndex - 1);
-    }
+    if (edge === 'front') this.items.push(element);
+    else this.items.unshift(element);
 
-    this.items.splice(newIndex, 0, element);
+    this.items = [...this.items];
+    this.syncActiveFlags();
     this.scheduleLayerStageUpdate();
   }
 

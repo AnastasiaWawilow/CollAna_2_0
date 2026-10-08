@@ -967,9 +967,11 @@
   font-size: 0.85rem;
 }
 
+/* Reihenfolge kommt aus `layerStackItems` (vorderste Ebene zuerst) — nicht
+   per column-reverse drehen, sonst laufen Drop-Ziel und Index auseinander. */
 .stack-list {
   display: flex;
-  flex-direction: column-reverse;
+  flex-direction: column;
   gap: 8px;
   max-height: 180px;
   overflow: auto;
