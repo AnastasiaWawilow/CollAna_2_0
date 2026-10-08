@@ -24,6 +24,43 @@ export interface PerspectiveCorners {
   bl: { x: number; y: number };
 }
 
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+/** Ein Gitterpunkt: Ausgangslage (src) und aktuelle, gezogene Lage (dst). */
+export interface WarpPoint {
+  srcX: number; srcY: number;
+  dstX: number; dstY: number;
+}
+
+export interface LocalTransform {
+  /** Geschlossenes Lasso-Polygon in Bildpixeln. */
+  lasso: Point2D[];
+  /** Enge Bounding-Box des Lassos — darüber wird das Gitter aufgespannt. */
+  bounds: { minX: number; minY: number; maxX: number; maxY: number };
+  /** Lasso-Box + Feather-Rand, auf das Bild geclippt. Maske und Warp-Schleife laufen hierüber. */
+  region: { x: number; y: number; w: number; h: number };
+  rows: number;
+  cols: number;
+  points: WarpPoint[][];
+  /** Breite des weichen Auslaufs zum Lasso-Rand hin, in Bildpixeln. */
+  feather: number;
+  /** Cache der Maskenwerte (0..1) für `region`; hängt nur an Lasso und Feather. */
+  mask?: Float32Array;
+}
+
+/**
+ * Eine übernommene Verformung samt der Canvasgröße, auf die sich ihre
+ * Koordinaten beziehen. Wird nach jedem Neu-Rendern erneut angewendet.
+ */
+export interface CommittedLocalTransform {
+  transform: LocalTransform;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
 export interface CanvasItem {
   id: string;
   type: 'image' | 'pdf';
@@ -59,6 +96,14 @@ export interface CanvasItem {
   committedPerspectiveCorners?: PerspectiveCorners;
   committedPerspectiveByPage?: Map<number, PerspectiveCorners>;
   positionByPage?: Map<number, {posX: number, posY: number}>;
+  localTransformMode?: boolean;
+  localTransform?: LocalTransform;
+  /** Unverformter Stand beim Betreten des Modus — Basis für Vorschau und Abbruch. */
+  _localTransformSrc?: ImageData;
+  /** Übernommene Verformungen eines Bildes, in Übernahme-Reihenfolge. */
+  committedLocalTransforms?: CommittedLocalTransform[];
+  /** Dasselbe je PDF-Seite — eine Seite behält ihre Verformungen beim Blättern. */
+  committedLocalTransformsByPage?: Map<number, CommittedLocalTransform[]>;
 }
 
 type ViewportPanState = {
@@ -136,6 +181,24 @@ export class Collation implements AfterViewInit, OnDestroy {
     viewport: HTMLElement;
   } | null = null;
 
+  /** Läuft, solange der Nutzer den Bereich umrandet (Schritt 1). */
+  lassoDraw: {
+    item: CanvasItem;
+    viewport: HTMLElement;
+    points: Point2D[];
+  } | null = null;
+
+  /** Läuft, solange ein Gitterpunkt gezogen wird (Schritt 2). */
+  warpHandleDrag: {
+    item: CanvasItem;
+    row: number;
+    col: number;
+    startMouseX: number;
+    startMouseY: number;
+    startDstX: number;
+    startDstY: number;
+  } | null = null;
+
   readonly LAYER_SCALE = 8;
 
   layerStageWidth = 480;
@@ -160,6 +223,19 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly MAX_CANVAS_DIM = 8192;
   private readonly CANVAS_SIDE_PADDING = 32;
   private readonly VIEWPORT_MARGIN = 80;
+
+  // ----- Lokale Transformation -----
+  /** Wählbare Gitterdichten (n×n). */
+  readonly LT_DENSITIES = [3, 4, 5, 6];
+  private readonly LT_DEFAULT_DENSITY = 4;
+  /** Kleinere Umrandungen werden verworfen (Fehlklick-Schutz). */
+  private readonly LT_MIN_LASSO_PX = 12;
+  /** Mindestabstand zweier Lasso-Stützpunkte in Bildpixeln. */
+  private readonly LT_LASSO_MIN_STEP = 2.5;
+  /** Ab dieser Bereichsgröße wird während des Ziehens gröber gerendert. */
+  private readonly LT_FAST_PREVIEW_PIXELS = 1_400_000;
+  private localTransformPreviewScheduled = false;
+
   private readonly EFFECTS_DEBOUNCE_MS = 80;
   private readonly effectsDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -521,6 +597,13 @@ export class Collation implements AfterViewInit, OnDestroy {
     const viewport = event.currentTarget as HTMLElement;
     if (!viewport) return;
 
+    // Solange der Bereich noch nicht umrandet ist, zeichnet Ziehen das Lasso.
+    // Sobald das Gitter steht, verschiebt Ziehen wieder ganz normal die Ansicht.
+    if (item.localTransformMode && !item.localTransform) {
+      this.beginLassoDraw(event, item, viewport);
+      return;
+    }
+
     event.preventDefault();
     event.stopPropagation();
     this.setActiveItem(item);
@@ -577,6 +660,23 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mousemove', ['$event'])
   onMouseMove(event: MouseEvent): void {
+    if (this.lassoDraw) {
+      this.appendLassoPoint(event);
+      return;
+    }
+    if (this.warpHandleDrag) {
+      event.preventDefault();
+      const { item, row, col, startMouseX, startMouseY, startDstX, startDstY } = this.warpHandleDrag;
+      const transform = item.localTransform;
+      if (transform) {
+        const zoom = this.getZoomScale(item);
+        const point = transform.points[row][col];
+        point.dstX = startDstX + (event.clientX - startMouseX) / zoom;
+        point.dstY = startDstY + (event.clientY - startMouseY) / zoom;
+        this.scheduleLocalTransformPreview(item, true);
+      }
+      return;
+    }
     if (this.perspHandleDrag) {
       event.preventDefault();
       const { item, corner, viewport } = this.perspHandleDrag;
@@ -638,6 +738,16 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mouseup')
   onMouseUp(): void {
+    if (this.lassoDraw) {
+      this.finishLassoDraw();
+    }
+    if (this.warpHandleDrag) {
+      const item = this.warpHandleDrag.item;
+      this.warpHandleDrag = null;
+      // Nach dem Loslassen immer in voller Auflösung nachziehen
+      this.renderLocalTransform(item, false);
+      this.cdr.detectChanges();
+    }
     if (this.perspHandleDrag) {
       this.perspHandleDrag = null;
       this.cdr.detectChanges();
@@ -672,6 +782,18 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (updated) {
       this.scheduleLayerStageUpdate();
     }
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    // Erst die laufende Umrandung verwerfen, sonst den ganzen Modus verlassen
+    if (this.lassoDraw) {
+      this.lassoDraw = null;
+      this.cdr.detectChanges();
+      return;
+    }
+    const item = this.items.find(i => i.localTransformMode);
+    if (item) this.cancelLocalTransform(item);
   }
 
   onResizeStart(event: MouseEvent, item: CanvasItem): void {
@@ -727,6 +849,9 @@ export class Collation implements AfterViewInit, OnDestroy {
 
       item.width = w;
       item.effectsSupported = this.canReadImageData(w, h);
+
+      // Siehe renderPDFPage: das Neuzeichnen setzt die Rohpixel zurück.
+      this.reapplyCommittedLocalTransforms(item, canvas);
 
       if (item.effectsSupported) {
         item.originalImageData = ctx.getImageData(0, 0, w, h);
@@ -970,6 +1095,10 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.applyPosition(item);
     item.effectsSupported = this.canReadImageData(canvas.width, canvas.height);
 
+    // Übernommene Verformungen gehören zum Seiteninhalt: vor dem Lesen der
+    // Effekt-Basis erneut anwenden, sonst sind sie nach dem Blättern verloren.
+    this.reapplyCommittedLocalTransforms(item, canvas);
+
     if (item.effectsSupported) {
       item.originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       if (!item.effectsApplied) {
@@ -1008,6 +1137,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (item.type !== 'pdf') return;
     const clamped = Math.max(1, Math.min(item.totalPages, Math.trunc(targetPage)));
     if (clamped === item.currentPage) return;
+
+    // Der Schnappschuss gehört zur alten Seite — Modus vor dem Neurendern beenden
+    if (item.localTransformMode) this.endLocalTransform(item);
 
     item.currentPage = clamped;
     await this.renderPDFPage(item);
@@ -1066,6 +1198,8 @@ export class Collation implements AfterViewInit, OnDestroy {
       clearTimeout(timer);
       this.effectsDebounceTimers.delete(item.id);
     }
+    if (this.lassoDraw?.item === item) this.lassoDraw = null;
+    if (this.warpHandleDrag?.item === item) this.warpHandleDrag = null;
     if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
     this.items = this.items.filter(i => i.id !== item.id);
     if (this.activeItemId === item.id) {
@@ -1410,6 +1544,10 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   togglePerspective(item: CanvasItem): void {
+    // Die beiden Verzerrungs-Werkzeuge schließen sich gegenseitig aus
+    if (!item.perspectiveMode && item.localTransformMode) {
+      this.cancelLocalTransform(item);
+    }
     if (!item.perspectiveMode) {
       item.perspectiveCorners = item.committedPerspectiveCorners
         ? this.clonePerspectiveCorners(item.committedPerspectiveCorners)
@@ -1526,10 +1664,778 @@ export class Collation implements AfterViewInit, OnDestroy {
     );
   }
 
+  // ===== LOKALE TRANSFORMATION (Lasso + Verformungsgitter) =====
+  //
+  // Ablauf: Bereich frei umranden → Gitter erscheint → Punkte ziehen → übernehmen.
+  //
+  // Die Verformung entsteht aus einem Verschiebungsfeld, das pro Gitterzelle
+  // stückweise-affin interpoliert wird (zwei Dreiecke je Zelle). Dieses Feld wird
+  // mit einer aus dem Lasso gewonnenen Maske multipliziert: 1 im Kern, weich auf 0
+  // zum Rand hin. Dadurch bleibt außerhalb des Lassos garantiert alles unverändert
+  // und am Übergang entsteht keine sichtbare Kante.
+
+  // ----- Modus betreten / verlassen -----
+
+  toggleLocalTransform(item: CanvasItem): void {
+    if (item.localTransformMode) {
+      this.cancelLocalTransform(item);
+      return;
+    }
+
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!canvas || !ctx || !this.canReadImageData(canvas.width, canvas.height)) {
+      console.warn('Local transformation is not available for this item.');
+      return;
+    }
+
+    // Immer nur ein Element gleichzeitig bearbeiten — hält Esc eindeutig
+    this.items.forEach(other => {
+      if (other !== item && other.localTransformMode) this.cancelLocalTransform(other);
+    });
+
+    item._localTransformSrc = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    item.localTransform = undefined;
+    item.localTransformMode = true;
+    item.perspectiveMode = false;
+    this.setActiveItem(item);
+    this.cdr.detectChanges();
+  }
+
+  /** Verwirft die Verformung und stellt den Stand beim Betreten wieder her. */
+  cancelLocalTransform(item: CanvasItem): void {
+    this.restoreLocalTransformSnapshot(item);
+    this.endLocalTransform(item);
+  }
+
+  private endLocalTransform(item: CanvasItem): void {
+    item.localTransformMode = false;
+    item.localTransform = undefined;
+    item._localTransformSrc = undefined;
+    if (this.lassoDraw?.item === item) this.lassoDraw = null;
+    if (this.warpHandleDrag?.item === item) this.warpHandleDrag = null;
+    this.refreshLayerPreview(item);
+    this.scheduleLayerStageUpdate();
+    this.cdr.detectChanges();
+  }
+
+  private restoreLocalTransformSnapshot(item: CanvasItem): void {
+    const snapshot = item._localTransformSrc;
+    if (!snapshot) return;
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!canvas || !ctx) return;
+    if (canvas.width !== snapshot.width || canvas.height !== snapshot.height) return;
+    ctx.putImageData(snapshot, 0, 0);
+  }
+
+  // ----- Schritt 1: Bereich umranden -----
+
+  private beginLassoDraw(event: MouseEvent, item: CanvasItem, viewport: HTMLElement): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.setActiveItem(item);
+    const start = this.clampToImage(
+      item,
+      this.viewportPointToImage(item, viewport, event.clientX, event.clientY)
+    );
+    this.lassoDraw = { item, viewport, points: [start] };
+    this.cdr.detectChanges();
+  }
+
+  private appendLassoPoint(event: MouseEvent): void {
+    const draw = this.lassoDraw;
+    if (!draw) return;
+    event.preventDefault();
+
+    const point = this.clampToImage(
+      draw.item,
+      this.viewportPointToImage(draw.item, draw.viewport, event.clientX, event.clientY)
+    );
+    const last = draw.points[draw.points.length - 1];
+    if (Math.hypot(point.x - last.x, point.y - last.y) < this.LT_LASSO_MIN_STEP) return;
+
+    draw.points.push(point);
+    this.cdr.detectChanges();
+  }
+
+  private finishLassoDraw(): void {
+    const draw = this.lassoDraw;
+    this.lassoDraw = null;
+    if (!draw) return;
+
+    // Zu kleine oder entartete Umrandungen still verwerfen — der Nutzer
+    // bleibt in Schritt 1 und zeichnet einfach neu.
+    const transform = this.buildLocalTransform(draw.item, draw.points);
+    if (transform) draw.item.localTransform = transform;
+    this.cdr.detectChanges();
+  }
+
+  /** Zurück zu Schritt 1, ohne den Modus zu verlassen. */
+  redrawLocalTransformLasso(item: CanvasItem): void {
+    this.restoreLocalTransformSnapshot(item);
+    item.localTransform = undefined;
+    this.cdr.detectChanges();
+  }
+
+  // ----- Schritt 2: Gitter aufbauen und bedienen -----
+
+  private buildLocalTransform(item: CanvasItem, lasso: Point2D[]): LocalTransform | null {
+    if (lasso.length < 3) return null;
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of lasso) {
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    }
+    if (maxX - minX < this.LT_MIN_LASSO_PX || maxY - minY < this.LT_MIN_LASSO_PX) return null;
+
+    const bounds = { minX, minY, maxX, maxY };
+    const shortSide = Math.min(maxX - minX, maxY - minY);
+    const transform: LocalTransform = {
+      lasso,
+      bounds,
+      region: { x: 0, y: 0, w: 0, h: 0 },
+      rows: this.LT_DEFAULT_DENSITY,
+      cols: this.LT_DEFAULT_DENSITY,
+      points: [],
+      feather: Math.max(4, Math.round(shortSide * 0.15)),
+    };
+
+    this.resetWarpGrid(transform);
+    this.updateLocalTransformRegion(item, transform);
+    return transform;
+  }
+
+  /** Gitter gleichmäßig über die Lasso-Box legen, Verschiebung auf null. */
+  private resetWarpGrid(transform: LocalTransform): void {
+    const { minX, minY, maxX, maxY } = transform.bounds;
+    const points: WarpPoint[][] = [];
+
+    for (let r = 0; r < transform.rows; r++) {
+      const ty = transform.rows > 1 ? r / (transform.rows - 1) : 0;
+      const row: WarpPoint[] = [];
+      for (let c = 0; c < transform.cols; c++) {
+        const tx = transform.cols > 1 ? c / (transform.cols - 1) : 0;
+        const x = minX + tx * (maxX - minX);
+        const y = minY + ty * (maxY - minY);
+        row.push({ srcX: x, srcY: y, dstX: x, dstY: y });
+      }
+      points.push(row);
+    }
+
+    transform.points = points;
+  }
+
+  /**
+   * Arbeitsbereich = Lasso-Box zuzüglich Feather-Rand, auf das Bild geclippt.
+   * Der Rand ist nötig, damit die Weichzeichnung der Maske am Polygonrand nicht
+   * gegen die Array-Kante läuft. Invalidiert die zwischengespeicherte Maske.
+   */
+  private updateLocalTransformRegion(item: CanvasItem, transform: LocalTransform): void {
+    const { w: imgW, h: imgH } = this.getImagePixelSize(item);
+
+    // Feather nie breiter als ein Drittel der kürzeren Seite: sonst erreicht die
+    // Maske im Kern nie 1 und die Verformung wäre überall gedämpft.
+    const shortSide = Math.min(
+      transform.bounds.maxX - transform.bounds.minX,
+      transform.bounds.maxY - transform.bounds.minY
+    );
+    transform.feather = Math.max(1, Math.min(transform.feather, Math.floor(shortSide / 3)));
+
+    const pad = Math.ceil(transform.feather) + 2;
+    const x = Math.max(0, Math.floor(transform.bounds.minX) - pad);
+    const y = Math.max(0, Math.floor(transform.bounds.minY) - pad);
+    const right = Math.min(imgW, Math.ceil(transform.bounds.maxX) + pad);
+    const bottom = Math.min(imgH, Math.ceil(transform.bounds.maxY) + pad);
+
+    transform.region = { x, y, w: Math.max(0, right - x), h: Math.max(0, bottom - y) };
+    transform.mask = undefined;
+  }
+
+  onWarpHandleDown(event: MouseEvent, item: CanvasItem, row: number, col: number): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const point = item.localTransform?.points[row][col];
+    if (!point) return;
+
+    this.warpHandleDrag = {
+      item, row, col,
+      startMouseX: event.clientX,
+      startMouseY: event.clientY,
+      startDstX: point.dstX,
+      startDstY: point.dstY,
+    };
+  }
+
+  /** Doppelklick setzt genau diesen Punkt in seine Ausgangslage zurück. */
+  onWarpHandleDblClick(event: MouseEvent, item: CanvasItem, row: number, col: number): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const point = item.localTransform?.points[row][col];
+    if (!point) return;
+
+    point.dstX = point.srcX;
+    point.dstY = point.srcY;
+    this.renderLocalTransform(item, false);
+    this.cdr.detectChanges();
+  }
+
+  resetLocalTransformGrid(item: CanvasItem): void {
+    const transform = item.localTransform;
+    if (!transform) return;
+    this.resetWarpGrid(transform);
+    this.renderLocalTransform(item, false);
+    this.cdr.detectChanges();
+  }
+
+  setLocalTransformDensity(item: CanvasItem, value: string): void {
+    const transform = item.localTransform;
+    const density = Number(value);
+    if (!transform || !Number.isFinite(density) || density === transform.rows) return;
+
+    // Vorhandene Verformung auf das neue Gitter übertragen, damit ein
+    // Dichtewechsel die bisherige Arbeit nicht verwirft.
+    const previousPoints = transform.points;
+    const previousBounds = transform.bounds;
+
+    transform.rows = density;
+    transform.cols = density;
+    this.resetWarpGrid(transform);
+
+    for (const row of transform.points) {
+      for (const point of row) {
+        const shift = this.sampleGridDisplacement(previousPoints, previousBounds, point.srcX, point.srcY);
+        point.dstX = point.srcX + shift.dx;
+        point.dstY = point.srcY + shift.dy;
+      }
+    }
+
+    this.renderLocalTransform(item, false);
+    this.cdr.detectChanges();
+  }
+
+  setLocalTransformFeather(item: CanvasItem, value: string): void {
+    const transform = item.localTransform;
+    const feather = Number(value);
+    if (!transform || !Number.isFinite(feather)) return;
+
+    transform.feather = feather;
+    this.updateLocalTransformRegion(item, transform);
+    this.scheduleLocalTransformPreview(item, true);
+  }
+
+  getLocalTransformMaxFeather(item: CanvasItem): number {
+    const transform = item.localTransform;
+    if (!transform) return 2;
+    const shortSide = Math.min(
+      transform.bounds.maxX - transform.bounds.minX,
+      transform.bounds.maxY - transform.bounds.minY
+    );
+    return Math.max(2, Math.floor(shortSide / 3));
+  }
+
+  /** Verschiebung des Feldes an einer beliebigen Bildposition (reguläres src-Gitter). */
+  private sampleGridDisplacement(
+    points: WarpPoint[][],
+    bounds: LocalTransform['bounds'],
+    x: number,
+    y: number
+  ): { dx: number; dy: number } {
+    const rows = points.length;
+    const cols = points[0]?.length ?? 0;
+    if (rows === 0 || cols === 0) return { dx: 0, dy: 0 };
+
+    const spanX = bounds.maxX - bounds.minX || 1;
+    const spanY = bounds.maxY - bounds.minY || 1;
+    const gx = Math.max(0, Math.min(cols - 1, ((x - bounds.minX) / spanX) * (cols - 1)));
+    const gy = Math.max(0, Math.min(rows - 1, ((y - bounds.minY) / spanY) * (rows - 1)));
+
+    const c0 = Math.floor(gx), r0 = Math.floor(gy);
+    const c1 = Math.min(cols - 1, c0 + 1), r1 = Math.min(rows - 1, r0 + 1);
+    const fx = gx - c0, fy = gy - r0;
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+    const dx00 = points[r0][c0].dstX - points[r0][c0].srcX;
+    const dx10 = points[r0][c1].dstX - points[r0][c1].srcX;
+    const dx01 = points[r1][c0].dstX - points[r1][c0].srcX;
+    const dx11 = points[r1][c1].dstX - points[r1][c1].srcX;
+
+    const dy00 = points[r0][c0].dstY - points[r0][c0].srcY;
+    const dy10 = points[r0][c1].dstY - points[r0][c1].srcY;
+    const dy01 = points[r1][c0].dstY - points[r1][c0].srcY;
+    const dy11 = points[r1][c1].dstY - points[r1][c1].srcY;
+
+    return {
+      dx: lerp(lerp(dx00, dx10, fx), lerp(dx01, dx11, fx), fy),
+      dy: lerp(lerp(dy00, dy10, fx), lerp(dy01, dy11, fx), fy),
+    };
+  }
+
+  // ----- Maske aus dem Lasso -----
+
+  /**
+   * 1 im Kern des Lassos, weich auf 0 zum Rand. Die Polygonfläche wird gerastert,
+   * weichgezeichnet und anschließend so remappt, dass der Verlauf vollständig
+   * INNERHALB des Lassos liegt (Rand → 0). Hängt nur an Lasso und Feather und wird
+   * deshalb zwischengespeichert — pro Frame läuft nur noch die Warp-Schleife.
+   */
+  private getLocalTransformMask(transform: LocalTransform): Float32Array | null {
+    if (transform.mask) return transform.mask;
+
+    const { x, y, w, h } = transform.region;
+    if (w <= 0 || h <= 0) return null;
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = w;
+    offscreen.height = h;
+    const ctx = offscreen.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.moveTo(transform.lasso[0].x - x, transform.lasso[0].y - y);
+    for (let i = 1; i < transform.lasso.length; i++) {
+      ctx.lineTo(transform.lasso[i].x - x, transform.lasso[i].y - y);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    const alpha = ctx.getImageData(0, 0, w, h).data;
+    const coverage = new Float32Array(w * h);
+    for (let i = 0; i < coverage.length; i++) coverage[i] = alpha[i * 4 + 3] / 255;
+
+    const blurred = this.applyBoxBlurGray(coverage, w, h, Math.max(1, Math.round(transform.feather)));
+
+    const mask = new Float32Array(coverage.length);
+    for (let i = 0; i < mask.length; i++) {
+      // Der Polygonrand liegt nach dem Blur bei ~0.5 — auf 0 schieben, Kern auf 1 strecken
+      const v = Math.max(0, Math.min(1, (blurred[i] - 0.5) * 2));
+      mask[i] = v * v * (3 - 2 * v);   // Smoothstep: Ableitung 0 an beiden Enden, keine Kante
+    }
+
+    transform.mask = mask;
+    return mask;
+  }
+
+  // ----- Pixel-Verformung -----
+
+  /**
+   * Bildet `src` über das Gitter nach `dst` ab. Je Zielpixel wird die Quellposition
+   * stückweise-affin aus der umgebenden Zelle bestimmt und dann per Maske gegen die
+   * unveränderte Position geblendet. `step` > 1 rendert in Blöcken (flüssiges Ziehen).
+   */
+  private warpThroughGrid(src: ImageData, dst: ImageData, transform: LocalTransform, step: number): void {
+    const mask = this.getLocalTransformMask(transform);
+    if (!mask) return;
+
+    const imgWidth = src.width;
+    const region = transform.region;
+    const lastX = region.x + region.w - 1;
+    const lastY = region.y + region.h - 1;
+    const bary = new Float64Array(3);
+    const rgba = new Float64Array(4);
+
+    for (let r = 0; r < transform.rows - 1; r++) {
+      for (let c = 0; c < transform.cols - 1; c++) {
+        const tl = transform.points[r][c];
+        const tr = transform.points[r][c + 1];
+        const br = transform.points[r + 1][c + 1];
+        const bl = transform.points[r + 1][c];
+
+        const minX = Math.max(region.x, Math.floor(Math.min(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
+        const maxX = Math.min(lastX, Math.ceil(Math.max(tl.dstX, tr.dstX, br.dstX, bl.dstX)));
+        const minY = Math.max(region.y, Math.floor(Math.min(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
+        const maxY = Math.min(lastY, Math.ceil(Math.max(tl.dstY, tr.dstY, br.dstY, bl.dstY)));
+
+        for (let oy = minY; oy <= maxY; oy += step) {
+          for (let ox = minX; ox <= maxX; ox += step) {
+            const weight = mask[(oy - region.y) * region.w + (ox - region.x)];
+            if (weight <= 0.0001) continue;
+
+            let sx: number;
+            let sy: number;
+            if (this.barycentric(ox, oy, tl.dstX, tl.dstY, tr.dstX, tr.dstY, br.dstX, br.dstY, bary)) {
+              sx = bary[0] * tl.srcX + bary[1] * tr.srcX + bary[2] * br.srcX;
+              sy = bary[0] * tl.srcY + bary[1] * tr.srcY + bary[2] * br.srcY;
+            } else if (this.barycentric(ox, oy, tl.dstX, tl.dstY, br.dstX, br.dstY, bl.dstX, bl.dstY, bary)) {
+              sx = bary[0] * tl.srcX + bary[1] * br.srcX + bary[2] * bl.srcX;
+              sy = bary[0] * tl.srcY + bary[1] * br.srcY + bary[2] * bl.srcY;
+            } else {
+              continue;
+            }
+
+            // Maske blendet zwischen unverändert (0) und voll verformt (1)
+            this.sampleBilinear(src, ox + (sx - ox) * weight, oy + (sy - oy) * weight, rgba);
+
+            for (let by = 0; by < step && oy + by <= maxY; by++) {
+              for (let bx = 0; bx < step && ox + bx <= maxX; bx++) {
+                const idx = ((oy + by) * imgWidth + (ox + bx)) * 4;
+                dst.data[idx]     = rgba[0];
+                dst.data[idx + 1] = rgba[1];
+                dst.data[idx + 2] = rgba[2];
+                dst.data[idx + 3] = rgba[3];
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /** Baryzentrische Koordinaten von (px,py) im Dreieck a-b-c; false wenn außerhalb. */
+  private barycentric(
+    px: number, py: number,
+    ax: number, ay: number,
+    bx: number, by: number,
+    cx: number, cy: number,
+    out: Float64Array
+  ): boolean {
+    const dX = px - cx, dY = py - cy;
+    const dX21 = cx - bx, dY12 = by - cy;
+    const det = dY12 * (ax - cx) + dX21 * (ay - cy);
+    if (Math.abs(det) < 1e-10) return false;
+
+    const l1 = (dY12 * dX + dX21 * dY) / det;
+    const l2 = ((cy - ay) * dX + (ax - cx) * dY) / det;
+    const l3 = 1 - l1 - l2;
+    if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) return false;
+
+    out[0] = l1; out[1] = l2; out[2] = l3;
+    return true;
+  }
+
+  private sampleBilinear(src: ImageData, sx: number, sy: number, out: Float64Array): void {
+    const w = src.width;
+    const h = src.height;
+    const x = Math.max(0, Math.min(w - 1, sx));
+    const y = Math.max(0, Math.min(h - 1, sy));
+
+    const x0 = Math.floor(x), y0 = Math.floor(y);
+    const x1 = Math.min(w - 1, x0 + 1), y1 = Math.min(h - 1, y0 + 1);
+    const fx = x - x0, fy = y - y0;
+
+    const i00 = (y0 * w + x0) * 4;
+    const i10 = (y0 * w + x1) * 4;
+    const i01 = (y1 * w + x0) * 4;
+    const i11 = (y1 * w + x1) * 4;
+    const d = src.data;
+
+    for (let ch = 0; ch < 4; ch++) {
+      const top    = d[i00 + ch] + (d[i10 + ch] - d[i00 + ch]) * fx;
+      const bottom = d[i01 + ch] + (d[i11 + ch] - d[i01 + ch]) * fx;
+      out[ch] = Math.round(top + (bottom - top) * fy);
+    }
+  }
+
+  // ----- Vorschau -----
+
+  private scheduleLocalTransformPreview(item: CanvasItem, fast: boolean): void {
+    this.cdr.detectChanges();
+    if (this.localTransformPreviewScheduled) return;
+    this.localTransformPreviewScheduled = true;
+    requestAnimationFrame(() => {
+      this.localTransformPreviewScheduled = false;
+      this.renderLocalTransform(item, fast);
+    });
+  }
+
+  /** Verformt den Schnappschuss und schreibt das Ergebnis direkt ins sichtbare Canvas. */
+  private renderLocalTransform(item: CanvasItem, fast: boolean): void {
+    const src = item._localTransformSrc;
+    const transform = item.localTransform;
+    if (!src || !transform) return;
+
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!canvas || !ctx) return;
+    if (canvas.width !== src.width || canvas.height !== src.height) return;
+
+    const out = new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
+    const area = transform.region.w * transform.region.h;
+    this.warpThroughGrid(src, out, transform, fast && area > this.LT_FAST_PREVIEW_PIXELS ? 2 : 1);
+    ctx.putImageData(out, 0, 0);
+  }
+
+  // ----- Übernehmen -----
+
+  async confirmLocalTransform(item: CanvasItem): Promise<void> {
+    const src = item._localTransformSrc;
+    const transform = item.localTransform;
+
+    if (!src || !transform || !this.hasLocalTransformEdits(transform)) {
+      this.cancelLocalTransform(item);
+      return;
+    }
+
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!canvas || !ctx) {
+      this.cancelLocalTransform(item);
+      return;
+    }
+
+    this.setLoading(true);
+    // Einen Tick warten, damit der Spinner vor der Rechenlast sichtbar wird
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    try {
+      const warped = new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
+      this.warpThroughGrid(src, warped, transform, 1);
+      ctx.putImageData(warped, 0, 0);
+
+      // Effekt-Basis mitverformen, damit Schwellwert/Farbe danach weiterhin
+      // vom richtigen Ausgangsbild aus rechnen.
+      const base = item.originalImageData;
+      if (base && base.width === src.width && base.height === src.height) {
+        const warpedBase = new ImageData(new Uint8ClampedArray(base.data), base.width, base.height);
+        this.warpThroughGrid(base, warpedBase, transform, 1);
+        item.originalImageData = warpedBase;
+      } else {
+        item.originalImageData = new ImageData(
+          new Uint8ClampedArray(warped.data), warped.width, warped.height
+        );
+      }
+
+      // Merken, damit die Verformung ein Neu-Rendern (Seitenwechsel, Resize)
+      // übersteht — auf dem Canvas allein würde sie dabei verworfen.
+      this.rememberLocalTransform(item, transform, canvas.width, canvas.height);
+    } finally {
+      this.setLoading(false);
+    }
+
+    this.endLocalTransform(item);
+  }
+
+  private hasLocalTransformEdits(transform: LocalTransform): boolean {
+    return transform.points.some(row =>
+      row.some(p => p.dstX !== p.srcX || p.dstY !== p.srcY)
+    );
+  }
+
+  // ----- Übernommene Verformungen aufbewahren und erneut anwenden -----
+
+  /** Verformungen des aktuellen Stands: beim PDF seitenweise, beim Bild pro Element. */
+  private getCommittedLocalTransforms(item: CanvasItem): CommittedLocalTransform[] {
+    if (item.type === 'pdf') {
+      return item.committedLocalTransformsByPage?.get(item.currentPage) ?? [];
+    }
+    return item.committedLocalTransforms ?? [];
+  }
+
+  private rememberLocalTransform(
+    item: CanvasItem,
+    transform: LocalTransform,
+    canvasWidth: number,
+    canvasHeight: number
+  ): void {
+    const entry: CommittedLocalTransform = {
+      transform: this.cloneLocalTransform(transform),
+      canvasWidth,
+      canvasHeight,
+    };
+
+    if (item.type === 'pdf') {
+      if (!item.committedLocalTransformsByPage) {
+        item.committedLocalTransformsByPage = new Map<number, CommittedLocalTransform[]>();
+      }
+      const list = item.committedLocalTransformsByPage.get(item.currentPage) ?? [];
+      list.push(entry);
+      item.committedLocalTransformsByPage.set(item.currentPage, list);
+      return;
+    }
+
+    item.committedLocalTransforms = [...(item.committedLocalTransforms ?? []), entry];
+  }
+
+  private clearCommittedLocalTransforms(item: CanvasItem): void {
+    if (item.type === 'pdf') {
+      item.committedLocalTransformsByPage?.delete(item.currentPage);
+      return;
+    }
+    item.committedLocalTransforms = undefined;
+  }
+
+  /** Tiefe Kopie ohne Maske — die Maske wird bei Bedarf neu berechnet. */
+  private cloneLocalTransform(transform: LocalTransform): LocalTransform {
+    return {
+      lasso: transform.lasso.map(p => ({ x: p.x, y: p.y })),
+      bounds: { ...transform.bounds },
+      region: { ...transform.region },
+      rows: transform.rows,
+      cols: transform.cols,
+      points: transform.points.map(row => row.map(p => ({ ...p }))),
+      feather: transform.feather,
+    };
+  }
+
+  /**
+   * Übernommene Verformung auf die aktuelle Canvasgröße umrechnen. Eine Seite
+   * kann nach Resize oder Blättern in einer anderen Auflösung gerendert werden
+   * als beim Übernehmen; die Koordinaten liegen aber in Pixeln von damals.
+   */
+  private scaleCommittedLocalTransform(
+    item: CanvasItem,
+    committed: CommittedLocalTransform,
+    width: number,
+    height: number
+  ): LocalTransform | null {
+    if (committed.canvasWidth <= 0 || committed.canvasHeight <= 0) return null;
+
+    const sx = width / committed.canvasWidth;
+    const sy = height / committed.canvasHeight;
+    const transform = this.cloneLocalTransform(committed.transform);
+
+    if (sx !== 1 || sy !== 1) {
+      transform.lasso = transform.lasso.map(p => ({ x: p.x * sx, y: p.y * sy }));
+      transform.bounds = {
+        minX: transform.bounds.minX * sx,
+        maxX: transform.bounds.maxX * sx,
+        minY: transform.bounds.minY * sy,
+        maxY: transform.bounds.maxY * sy,
+      };
+      transform.points = transform.points.map(row => row.map(p => ({
+        srcX: p.srcX * sx, srcY: p.srcY * sy,
+        dstX: p.dstX * sx, dstY: p.dstY * sy,
+      })));
+      transform.feather = Math.max(1, transform.feather * Math.min(sx, sy));
+    }
+
+    this.updateLocalTransformRegion(item, transform);
+    return transform.region.w > 0 && transform.region.h > 0 ? transform : null;
+  }
+
+  /**
+   * Nach einem Neu-Rendern stehen auf dem Canvas wieder die Rohpixel. Hier
+   * werden die übernommenen Verformungen in Übernahme-Reihenfolge erneut
+   * darübergelegt, bevor irgendjemand die Effekt-Basis liest.
+   */
+  private reapplyCommittedLocalTransforms(item: CanvasItem, canvas: HTMLCanvasElement): void {
+    const committedList = this.getCommittedLocalTransforms(item);
+    if (!committedList.length) return;
+
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx || !this.canReadImageData(canvas.width, canvas.height)) return;
+
+    let current = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let applied = false;
+
+    for (const committed of committedList) {
+      const transform = this.scaleCommittedLocalTransform(
+        item, committed, canvas.width, canvas.height
+      );
+      if (!transform) continue;
+      const warped = new ImageData(
+        new Uint8ClampedArray(current.data), current.width, current.height
+      );
+      this.warpThroughGrid(current, warped, transform, 1);
+      current = warped;
+      applied = true;
+    }
+
+    if (applied) ctx.putImageData(current, 0, 0);
+  }
+
+  // ----- Geometrie für das Template -----
+
+  private getImagePixelSize(item: CanvasItem): { w: number; h: number } {
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    return {
+      w: canvas?.width || item.width || 0,
+      h: canvas?.height || item.height || 0,
+    };
+  }
+
+  private viewportPointToImage(
+    item: CanvasItem,
+    viewport: HTMLElement,
+    clientX: number,
+    clientY: number
+  ): Point2D {
+    const rect = viewport.getBoundingClientRect();
+    const zoom = this.getZoomScale(item);
+    return {
+      x: (clientX - rect.left - (item.panX ?? 0)) / zoom,
+      y: (clientY - rect.top - (item.panY ?? 0)) / zoom,
+    };
+  }
+
+  private clampToImage(item: CanvasItem, p: Point2D): Point2D {
+    const { w, h } = this.getImagePixelSize(item);
+    return { x: Math.max(0, Math.min(w, p.x)), y: Math.max(0, Math.min(h, p.y)) };
+  }
+
+  /** Lasso — fertig oder gerade in Arbeit — als SVG-Punkteliste in Bildschirmkoordinaten. */
+  getLassoPoints(item: CanvasItem): string {
+    const points = this.lassoDraw?.item === item
+      ? this.lassoDraw.points
+      : item.localTransform?.lasso;
+    if (!points?.length) return '';
+
+    const zoom = this.getZoomScale(item);
+    const panX = item.panX ?? 0;
+    const panY = item.panY ?? 0;
+    return points.map(p => `${panX + p.x * zoom},${panY + p.y * zoom}`).join(' ');
+  }
+
+  getWarpGridLines(item: CanvasItem): string[] {
+    const transform = item.localTransform;
+    if (!transform) return [];
+
+    const zoom = this.getZoomScale(item);
+    const panX = item.panX ?? 0;
+    const panY = item.panY ?? 0;
+    const toScreen = (p: WarpPoint) => `${panX + p.dstX * zoom},${panY + p.dstY * zoom}`;
+
+    const lines: string[] = [];
+    for (let r = 0; r < transform.rows; r++) {
+      lines.push(transform.points[r].map(toScreen).join(' '));
+    }
+    for (let c = 0; c < transform.cols; c++) {
+      lines.push(transform.points.map(row => toScreen(row[c])).join(' '));
+    }
+    return lines;
+  }
+
+  getWarpHandles(item: CanvasItem): { row: number; col: number; x: number; y: number; moved: boolean }[] {
+    const transform = item.localTransform;
+    if (!transform) return [];
+
+    const zoom = this.getZoomScale(item);
+    const panX = item.panX ?? 0;
+    const panY = item.panY ?? 0;
+    const handles: { row: number; col: number; x: number; y: number; moved: boolean }[] = [];
+
+    for (let r = 0; r < transform.rows; r++) {
+      for (let c = 0; c < transform.cols; c++) {
+        const p = transform.points[r][c];
+        handles.push({
+          row: r,
+          col: c,
+          x: panX + p.dstX * zoom,
+          y: panY + p.dstY * zoom,
+          moved: p.dstX !== p.srcX || p.dstY !== p.srcY,
+        });
+      }
+    }
+    return handles;
+  }
+
+  getLocalTransformHint(item: CanvasItem): string {
+    if (!item.localTransform) {
+      return 'Draw a line around the area you want to straighten.';
+    }
+    return 'Drag points to warp · double-click a point to reset it · drag empty space to pan the view.';
+  }
+
   async restoreOriginalImage(item: CanvasItem): Promise<void> {
+    if (item.localTransformMode) this.endLocalTransform(item);
     item.perspectiveMode = false;
     item.perspectiveCorners = undefined;
     item.committedPerspectiveCorners = undefined;
+    // Vor dem Neuzeichnen leeren, sonst würden sie gleich wieder aufgetragen.
+    this.clearCommittedLocalTransforms(item);
 
     if (item.type === 'pdf') {
       item.committedPerspectiveByPage?.delete(item.currentPage);

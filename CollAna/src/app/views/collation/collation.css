@@ -1202,6 +1202,196 @@
 }
 
 
+/* ===== LOKALE TRANSFORMATION (Lasso + Gitter) ===== */
+
+.lt-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.lt-btn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 0.5rem;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid rgba(214, 194, 122, 0.3);
+  border-radius: 4px;
+  color: rgba(214, 194, 122, 0.8);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  flex-shrink: 0;
+}
+
+.lt-btn:hover {
+  border-color: rgba(214, 194, 122, 0.6);
+  color: rgba(214, 194, 122, 1);
+  background: rgba(214, 194, 122, 0.1);
+}
+
+.lt-btn.is-active {
+  background: #d6c27a;
+  border-color: #d6c27a;
+  color: #1a1a1a;
+}
+
+.lt-btn--confirm {
+  border-color: rgba(110, 200, 110, 0.45);
+  color: rgba(110, 200, 110, 0.9);
+}
+
+.lt-btn--confirm:hover {
+  border-color: rgba(110, 200, 110, 0.85);
+  color: rgb(140, 230, 140);
+  background: rgba(110, 200, 110, 0.12);
+}
+
+.lt-btn--cancel {
+  margin-left: auto;
+  border-color: rgba(200, 90, 90, 0.4);
+  color: rgba(226, 130, 130, 0.9);
+}
+
+.lt-btn--cancel:hover {
+  border-color: rgba(220, 110, 110, 0.8);
+  color: rgb(240, 150, 150);
+  background: rgba(200, 80, 80, 0.12);
+}
+
+/* ----- Modus-Leiste unter der Toolbar ----- */
+.lt-modebar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0.35rem 0.6rem;
+  min-height: 38px;
+  box-sizing: border-box;
+  margin-top: 4px;
+  background: #232323;
+  border: 1px solid rgba(214, 194, 122, 0.25);
+  border-radius: 6px;
+  user-select: none;
+}
+
+.lt-step {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #d6c27a;
+  color: #1a1a1a;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.lt-hint {
+  flex: 1 1 220px;
+  min-width: 0;
+  color: rgba(214, 194, 122, 0.75);
+  font-size: 0.72rem;
+  line-height: 1.3;
+}
+
+.lt-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 8px;
+  background: #ffffff;
+  border-radius: 4px;
+  box-sizing: border-box;
+  margin: 0;
+}
+
+.lt-field > span {
+  color: #444;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lt-select {
+  height: 20px;
+  border: none;
+  background: transparent;
+  color: #222;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.lt-select:focus {
+  outline: none;
+}
+
+.lt-slider {
+  width: 76px;
+  height: 4px;
+  accent-color: #222;
+  cursor: pointer;
+}
+
+/* ----- Overlay im Canvas ----- */
+.canvas-viewport.lt-drawing {
+  cursor: crosshair !important;
+}
+
+.lt-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 10;
+}
+
+.lt-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 2px solid;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  transform: translate(-50%, -50%);
+  cursor: grab;
+  z-index: 20;
+  box-shadow:
+    0 1px 5px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(255, 255, 255, 0.35) inset;
+  transition: transform 0.1s ease, background 0.1s ease;
+}
+
+.lt-handle:hover {
+  transform: translate(-50%, -50%) scale(1.4);
+  background: #fff;
+}
+
+/* Bereits verschobene Punkte heben sich ab */
+.lt-handle.is-moved {
+  background: currentColor;
+  box-shadow:
+    0 1px 6px rgba(0, 0, 0, 0.55),
+    0 0 0 2px rgba(255, 255, 255, 0.85) inset;
+}
+
+.lt-handle.is-dragging {
+  transform: translate(-50%, -50%) scale(1.55);
+  background: #fff;
+  cursor: grabbing;
+}
+
 @media (max-width: 768px) {
   .canvas-scroll-wrapper {
     padding: 12px 0;

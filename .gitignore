@@ -1,11 +1,9 @@
+# macOS
 .DS_Store
-CollAna/package-lock.json
-CollAna/package-lock.json
+
+# JetBrains IDE (greift auch für CollAna/.idea)
+.idea/
 *.iml
-.idea/jsLibraryMappings.xml
-.idea/modules.xml
-.idea/vcs.xml
-.idea/workspace.xml
-.idea/workspace.xml
-.idea/workspace.xml
-/.idea
+
+# bewusst nicht versioniert
+CollAna/package-lock.json

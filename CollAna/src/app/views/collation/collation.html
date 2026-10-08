@@ -198,6 +198,22 @@
                       }
                     </div>
 
+                    <div class="lt-bar" (mousedown)="$event.stopPropagation()">
+                      <button
+                        type="button"
+                        class="lt-btn"
+                        [class.is-active]="item.localTransformMode"
+                        (click)="toggleLocalTransform(item)"
+                        title="Local transformation — outline an area and warp it (e.g. straighten creases)"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+                          <path d="M7 1.7c3 0 5.3 1.8 5.3 4S10 9.7 7 9.7 1.7 7.9 1.7 5.7 4 1.7 7 1.7Z" stroke-dasharray="2 1.5"/>
+                          <path d="M4.4 9.2c-.6 1.4-.3 2.6.8 3.1" stroke-linecap="round"/>
+                          <circle cx="7" cy="5.7" r="1.35" fill="currentColor" stroke="none"/>
+                        </svg>
+                      </button>
+                    </div>
+
                     <button
                       type="button"
                       class="btn-restore"
@@ -211,12 +227,88 @@
                 <button class="btn-remove ms-auto" (click)="removeItem(item)" title="Remove">&times;</button>
               </div>
 
+              <!-- Modus-Leiste der lokalen Transformation -->
+              @if (item.localTransformMode) {
+                <div class="lt-modebar" (mousedown)="$event.stopPropagation()">
+                  <span class="lt-step">Step {{ item.localTransform ? 2 : 1 }}</span>
+                  <span class="lt-hint">{{ getLocalTransformHint(item) }}</span>
+
+                  @if (item.localTransform) {
+                    <label class="lt-field" title="Grid density — more points allow finer warping">
+                      <span>Grid</span>
+                      <select
+                        class="lt-select"
+                        (change)="setLocalTransformDensity(item, $any($event.target).value)"
+                      >
+                        @for (density of LT_DENSITIES; track density) {
+                          <option
+                            [value]="density"
+                            [selected]="density === item.localTransform.rows"
+                          >{{ density }}×{{ density }}</option>
+                        }
+                      </select>
+                    </label>
+
+                    <label class="lt-field" title="Soft falloff towards the edge of the area">
+                      <span>Edge</span>
+                      <input
+                        type="range"
+                        class="lt-slider"
+                        min="1"
+                        [max]="getLocalTransformMaxFeather(item)"
+                        [value]="item.localTransform.feather"
+                        (input)="setLocalTransformFeather(item, $any($event.target).value)"
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      class="lt-btn lt-btn--ghost"
+                      (click)="resetLocalTransformGrid(item)"
+                      title="Reset grid"
+                    >
+                      <i class="fa fa-rotate-left"></i>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="lt-btn lt-btn--ghost"
+                      (click)="redrawLocalTransformLasso(item)"
+                      title="Outline the area again"
+                    >
+                      <i class="fa fa-draw-polygon"></i>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="lt-btn lt-btn--confirm"
+                      (click)="confirmLocalTransform(item)"
+                      title="Apply warp"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="1.5,6.5 5,10.5 11.5,2.5"/>
+                      </svg>
+                    </button>
+                  }
+
+                  <button
+                    type="button"
+                    class="lt-btn lt-btn--cancel"
+                    (click)="cancelLocalTransform(item)"
+                    title="Cancel (Esc)"
+                  >
+                    <i class="fa fa-xmark"></i>
+                  </button>
+                </div>
+              }
+
               <!-- Canvas (for image and PDF) -->
               <div class="canvas-item-content">
                 <div
                   class="canvas-viewport"
                   [id]="'viewport-' + item.id"
                   [class.perspective-active]="item.perspectiveMode"
+                  [class.lt-drawing]="item.localTransformMode && !item.localTransform"
                   (mousedown)="onViewportMouseDown($event, item)"
                   (wheel)="onZoomWheel($event, item)"
                 >
@@ -247,6 +339,56 @@
                       [class.is-dragging]="perspHandleDrag?.corner === handle.key && perspHandleDrag?.item === item"
                       (mousedown)="onPerspectiveHandleDown($event, item, handle.key)"
                       [attr.title]="handle.key.toUpperCase()"
+                    ></div>
+                  }
+                }
+
+                @if (item.localTransformMode) {
+                  <svg class="lt-overlay" aria-hidden="true">
+                    @if (getLassoPoints(item); as lasso) {
+                      @if (item.localTransform) {
+                        <polygon
+                          [attr.points]="lasso"
+                          [attr.fill]="item.tintColor"
+                          fill-opacity="0.07"
+                          [attr.stroke]="item.tintColor"
+                          stroke-width="1.5"
+                          stroke-dasharray="6 4"
+                          opacity="0.85"
+                        />
+                      } @else {
+                        <polyline
+                          [attr.points]="lasso"
+                          fill="none"
+                          [attr.stroke]="item.tintColor"
+                          stroke-width="1.5"
+                          stroke-dasharray="6 4"
+                          opacity="0.85"
+                        />
+                      }
+                    }
+                    @for (line of getWarpGridLines(item); track $index) {
+                      <polyline
+                        [attr.points]="line"
+                        fill="none"
+                        [attr.stroke]="item.tintColor"
+                        stroke-width="1"
+                        opacity="0.4"
+                      />
+                    }
+                  </svg>
+                  @for (handle of getWarpHandles(item); track handle.row * 100 + handle.col) {
+                    <div
+                      class="lt-handle"
+                      [class.is-moved]="handle.moved"
+                      [class.is-dragging]="warpHandleDrag?.item === item && warpHandleDrag?.row === handle.row && warpHandleDrag?.col === handle.col"
+                      [style.left.px]="handle.x"
+                      [style.top.px]="handle.y"
+                      [style.color]="item.tintColor"
+                      [style.border-color]="item.tintColor"
+                      (mousedown)="onWarpHandleDown($event, item, handle.row, handle.col)"
+                      (dblclick)="onWarpHandleDblClick($event, item, handle.row, handle.col)"
+                      title="Drag to warp · double-click to reset"
                     ></div>
                   }
                 }
