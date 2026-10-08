@@ -93,6 +93,8 @@ export interface CanvasItem {
   perspectiveCorners?: PerspectiveCorners;
   perspectiveMode?: boolean;
   wrapperWidth?: number;
+  /** Breite wurde am Griff von Hand gesetzt — dann nicht mehr automatisch mitwachsen. */
+  userResized?: boolean;
   committedPerspectiveCorners?: PerspectiveCorners;
   committedPerspectiveByPage?: Map<number, PerspectiveCorners>;
   positionByPage?: Map<number, {posX: number, posY: number}>;
@@ -239,6 +241,9 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly EFFECTS_DEBOUNCE_MS = 80;
   private readonly effectsDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  private readonly REFIT_DEBOUNCE_MS = 200;
+  private refitTimer?: ReturnType<typeof setTimeout>;
+
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone) {}
 
   private setActiveItem(item: CanvasItem | null): void {
@@ -258,6 +263,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.resizeObserver = new ResizeObserver(() => {
       this.ngZone.run(() => {
         this.updateLayerStageSize();
+        this.scheduleRefit();
         this.cdr.detectChanges();
       });
     });
@@ -267,6 +273,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.resizeObserver?.disconnect();
+    if (this.refitTimer) clearTimeout(this.refitTimer);
     this.effectsDebounceTimers.forEach(timer => clearTimeout(timer));
     this.effectsDebounceTimers.clear();
     this.items.forEach(item => {
@@ -727,10 +734,11 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.ngZone.runOutsideAngular(() => {
         const dx = event.clientX - this.resizeStartX;
         const maxWidth = this.getAvailableCanvasWidth();
-        this.resizingItem!.wrapperWidth = Math.max(
-          MIN_WIDTH,
-          Math.min(maxWidth, this.resizeStartW + dx)
-        );
+        const next = Math.max(MIN_WIDTH, Math.min(maxWidth, this.resizeStartW + dx));
+        if (next !== this.resizingItem!.wrapperWidth) {
+          this.resizingItem!.userResized = true;
+        }
+        this.resizingItem!.wrapperWidth = next;
         this.applyWidth(this.resizingItem!);
       });
     }
@@ -830,6 +838,86 @@ export class Collation implements AfterViewInit, OnDestroy {
     await this.renderPDFPage(item);
   }
 
+  /**
+   * Breiten an den verfügbaren Platz angleichen — nach dem Ein-/Ausklappen des
+   * Seitenpanels oder wenn sich die Containerbreite ändert. Neu gerendert wird
+   * in der neuen Auflösung, damit die Darstellung scharf bleibt statt nur
+   * hochskaliert zu werden.
+   *
+   * Von Hand eingestellte Breiten bleiben erhalten; sie werden nur gekappt,
+   * wenn der Platz dafür nicht mehr reicht.
+   */
+  private async refitItemsToAvailableWidth(): Promise<void> {
+    if (!this.items.length) return;
+    // Nicht in laufende Interaktionen hineinrendern: der Griff zieht gerade,
+    // und ein Neu-Rendern würde den Schnappschuss der Bearbeitungsmodi kippen.
+    if (this.resizingItem || this.draggingItem) return;
+    if (this.items.some(i => i.localTransformMode || i.perspectiveMode)) return;
+
+    const available = this.getAvailableCanvasWidth();
+    if (available <= 0) return;
+
+    let changed = false;
+
+    for (const item of this.items) {
+      // Von Hand gesetzte Breite bleibt stehen; nur kappen, wenn sie nicht
+      // mehr in den Container passt. Hier wird bewusst nicht neu gerendert —
+      // das Bild würde sonst dauerhaft auf die kleinere Breite heruntergerechnet.
+      if (item.userResized) {
+        const current = item.wrapperWidth ?? available;
+        if (current <= available) continue;
+        changed = this.clampItemWidth(item, available) || changed;
+        continue;
+      }
+
+      const target = Math.max(MIN_WIDTH, available);
+      // Unter einem Pixel Unterschied lohnt das Neu-Rendern nicht — und es
+      // verhindert, dass der ResizeObserver sich selbst immer wieder auslöst.
+      if (item.width && Math.abs(item.width - target) < 1) continue;
+
+      item.width = target;
+      changed = true;
+
+      if (item.type === 'pdf') {
+        await this.renderPDFPage(item);
+        this.syncWrapperToCanvasWidth(item);
+      } else {
+        // Setzt wrapperWidth selbst, sobald das Bild neu gezeichnet ist
+        this.rerenderImageToFit(item);
+      }
+    }
+
+    if (changed) {
+      this.cdr.detectChanges();
+      this.scheduleLayerStageUpdate();
+    }
+  }
+
+  /** Nur die Anzeigebreite stutzen, die Canvas-Auflösung bleibt unberührt. */
+  private clampItemWidth(item: CanvasItem, available: number): boolean {
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const base = canvas?.width || item.width;
+    if (!base) return false;
+
+    item.wrapperWidth = Math.max(MIN_WIDTH, available);
+    item.zoom = Math.max(this.MIN_ZOOM, Math.min(this.MAX_ZOOM, item.wrapperWidth / base));
+    this.resetItemPan(item);
+    this.applyWidth(item);
+    return true;
+  }
+
+  /** Wrapperbreite und Zoom auf die tatsächlich gerenderte Canvasbreite ziehen. */
+  private syncWrapperToCanvasWidth(item: CanvasItem): void {
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const base = canvas?.width || item.width;
+    if (!base) return;
+
+    item.wrapperWidth = base;
+    item.zoom = 1;
+    this.resetItemPan(item);
+    this.applyWidth(item);
+  }
+
   private rerenderImageToFit(item: CanvasItem): void {
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
     if (!canvas || !item.src) return;
@@ -848,7 +936,9 @@ export class Collation implements AfterViewInit, OnDestroy {
       ctx.drawImage(img, 0, 0, w, h);
 
       item.width = w;
+      item.height = h;
       item.effectsSupported = this.canReadImageData(w, h);
+      this.syncWrapperToCanvasWidth(item);
 
       // Siehe renderPDFPage: das Neuzeichnen setzt die Rohpixel zurück.
       this.reapplyCommittedLocalTransforms(item, canvas);
@@ -1344,9 +1434,24 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   toggleUtilityPanel(): void {
     this.isUtilityPanelCollapsed = !this.isUtilityPanelCollapsed;
-    if (!this.isUtilityPanelCollapsed) {
-      setTimeout(() => this.scheduleLayerStageUpdate(), 150);
-    }
+    // Erst nach der Aufklapp-Animation (0.25s) messen, sonst steht noch die
+    // alte Breite im Layout.
+    setTimeout(() => {
+      this.scheduleLayerStageUpdate();
+      this.refitItemsToAvailableWidth();
+    }, 300);
+  }
+
+  /**
+   * Beim Ziehen des Fensterrands feuert der ResizeObserver pro Frame — das
+   * Neu-Rendern erst anstoßen, wenn die Größe einen Moment stillsteht.
+   */
+  private scheduleRefit(): void {
+    if (this.refitTimer) clearTimeout(this.refitTimer);
+    this.refitTimer = setTimeout(() => {
+      this.refitTimer = undefined;
+      this.refitItemsToAvailableWidth();
+    }, this.REFIT_DEBOUNCE_MS);
   }
 
   private scheduleLayerStageUpdate(): void {
