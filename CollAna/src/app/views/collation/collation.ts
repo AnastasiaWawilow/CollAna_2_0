@@ -11,6 +11,13 @@ import {
 import { NgbDropdownModule, NgbNavModule } from '@ng-bootstrap/ng-bootstrap';
 import * as pdfjsLib from 'pdfjs-dist';
 import { jsPDF } from 'jspdf';
+import {
+  estimateAlignment,
+  estimateLocalField,
+  resampleImage,
+  type CommittedAlignment,
+  type SimilarityTransform,
+} from './alignment';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.mjs',
@@ -106,6 +113,23 @@ export interface CanvasItem {
   committedLocalTransforms?: CommittedLocalTransform[];
   /** Same per PDF page — a page keeps its warps while paging back and forth. */
   committedLocalTransformsByPage?: Map<number, CommittedLocalTransform[]>;
+  /** Automatic alignment onto the reference, applied before the warps. */
+  committedAlignment?: CommittedAlignment;
+  committedAlignmentByPage?: Map<number, CommittedAlignment>;
+}
+
+/** What the automatic alignment did to one source, for the panel to show. */
+export interface AlignmentReport {
+  itemId: string;
+  fileName: string;
+  applied: boolean;
+  /** Ink overlap after alignment, 0..1. */
+  score: number;
+  scalePercent: number;
+  rotationDeg: number;
+  shiftX: number;
+  shiftY: number;
+  note: string;
 }
 
 type ViewportPanState = {
@@ -905,12 +929,15 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (available <= 0) return;
 
     let changed = false;
+    // Once sources share the reference's pixel grid, re-rendering any of them
+    // on its own would break that grid. Widths may then only be capped.
+    const alignmentActive = this.hasAnyAlignment();
 
     for (const item of this.items) {
       // A hand-picked width stays as it is; only cap it when it no longer
       // fits the container. Deliberately no re-render here — that would
       // permanently resample the image down to the smaller width.
-      if (item.userResized) {
+      if (item.userResized || alignmentActive) {
         const current = item.wrapperWidth ?? available;
         if (current <= available) continue;
         changed = this.clampItemWidth(item, available) || changed;
@@ -988,6 +1015,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.syncWrapperToCanvasWidth(item);
 
       // See renderPDFPage: redrawing resets the canvas to raw pixels.
+      this.reapplyCommittedAlignment(item, canvas);
       this.reapplyCommittedLocalTransforms(item, canvas);
 
       if (item.effectsSupported) {
@@ -1241,8 +1269,10 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.applyPosition(item);
     item.effectsSupported = this.canReadImageData(canvas.width, canvas.height);
 
-    // Committed warps are part of the page content: re-apply them before the
-    // effect base is read, otherwise they are lost when paging.
+    // Everything the page carries is re-applied here, in the order it was
+    // originally applied: first the alignment into the reference's grid,
+    // then the warps on top of it, and only then is the effect base read.
+    this.reapplyCommittedAlignment(item, canvas);
     this.reapplyCommittedLocalTransforms(item, canvas);
 
     if (item.effectsSupported) {
@@ -1348,6 +1378,8 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
     if (this.lassoDraw?.item === item) this.lassoDraw = null;
     if (this.warpHandleDrag?.item === item) this.warpHandleDrag = null;
+    this.alignmentReports = this.alignmentReports.filter(r => r.itemId !== item.id);
+    if (this.alignmentReferenceId === item.id) this.alignmentReferenceId = null;
     if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
     this.items = this.items.filter(i => i.id !== item.id);
     if (this.activeItemId === item.id) {
@@ -2455,6 +2487,376 @@ export class Collation implements AfterViewInit, OnDestroy {
     );
   }
 
+  // ===== AUTOMATIC ALIGNMENT =====
+  //
+  // Puts every other source into the reference's pixel grid, so that from
+  // here on "same position" means the same thing in both images. That shared
+  // grid is what any later difference detection depends on.
+  //
+  // Two steps, deliberately kept apart: the global one corrects scanning
+  // (scale, rotation, offset), the local one corrects paper that did not stay
+  // flat. The local one is optional because it is also the one that can do
+  // damage — see `refineAlignment`.
+
+  /** Below this overlap the estimate is reported but not applied. */
+  readonly ALIGN_MIN_SCORE = 0.45;
+  /** Nodes of the refinement grid. Coarse on purpose, see `refineAlignment`. */
+  readonly ALIGN_FIELD_ROWS = 5;
+  readonly ALIGN_FIELD_COLS = 4;
+
+  alignmentReferenceId: string | null = null;
+  alignmentReports: AlignmentReport[] = [];
+  isAligning = false;
+
+  /** Source everything else is aligned onto; the back-most layer by default. */
+  get alignmentReference(): CanvasItem | null {
+    return this.items.find(i => i.id === this.alignmentReferenceId) ?? this.items[0] ?? null;
+  }
+
+  setAlignmentReference(id: string): void {
+    this.alignmentReferenceId = id;
+    this.alignmentReports = [];
+    this.cdr.detectChanges();
+  }
+
+  get canAutoAlign(): boolean {
+    return this.items.length >= 2 && !this.isAligning && !!this.alignmentReference;
+  }
+
+  /**
+   * Measure and apply the global alignment of every other source onto the
+   * reference. Sources whose estimate does not convince are reported with
+   * their score and left untouched — a wrong alignment is worse than none,
+   * because it quietly invents differences and hides real ones.
+   */
+  async autoAlignAll(): Promise<void> {
+    const reference = this.alignmentReference;
+    if (!reference || !this.canAutoAlign) return;
+
+    this.isAligning = true;
+    this.alignmentReports = [];
+    this.setLoading(true);
+    // Let the spinner paint before the measurement blocks the thread.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    try {
+      for (const item of this.items) {
+        if (item === reference) continue;
+        this.alignmentReports.push(this.alignItemToReference(item, reference));
+      }
+    } finally {
+      this.isAligning = false;
+      this.setLoading(false);
+    }
+
+    this.refreshLayerPreview(reference);
+    this.scheduleLayerStageUpdate();
+    this.cdr.detectChanges();
+  }
+
+  private alignItemToReference(item: CanvasItem, reference: CanvasItem): AlignmentReport {
+    const report: AlignmentReport = {
+      itemId: item.id,
+      fileName: item.fileName,
+      applied: false,
+      score: 0,
+      scalePercent: 0,
+      rotationDeg: 0,
+      shiftX: 0,
+      shiftY: 0,
+      note: '',
+    };
+
+    const referenceImage = this.readAlignmentSource(reference);
+    const movingImage = this.readAlignmentSource(item);
+    if (!referenceImage || !movingImage) {
+      report.note = 'Image data not readable';
+      return report;
+    }
+
+    const result = estimateAlignment(referenceImage, movingImage);
+    const t = result.transform;
+
+    report.score = result.score;
+    report.scalePercent = (t.scale - 1) * 100;
+    report.rotationDeg = (t.rotation * 180) / Math.PI;
+    report.shiftX = Math.round(t.tx);
+    report.shiftY = Math.round(t.ty);
+
+    if (result.score < this.ALIGN_MIN_SCORE) {
+      report.note = 'Too little agreement — not applied';
+      return report;
+    }
+    if (result.warnings.includes('staff-metrics-unavailable')) {
+      report.note = 'No staves found, scale guessed from the page';
+    }
+
+    this.applyAlignment(item, reference, t, movingImage);
+    report.applied = true;
+    return report;
+  }
+
+  /**
+   * The effect base is preferred over the visible canvas: threshold and tint
+   * may be set differently per source, and the alignment should be measured
+   * on the scan itself, not on how it is currently displayed.
+   */
+  private readAlignmentSource(item: CanvasItem): ImageData | null {
+    if (item.originalImageData) return item.originalImageData;
+
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!canvas || !ctx || !this.canReadImageData(canvas.width, canvas.height)) return null;
+    return ctx.getImageData(0, 0, canvas.width, canvas.height);
+  }
+
+  /**
+   * Resample the item into the reference's grid and put its frame exactly on
+   * the reference's. Afterwards both canvases hold the same page at the same
+   * pixel coordinates.
+   */
+  private applyAlignment(
+    item: CanvasItem,
+    reference: CanvasItem,
+    transform: SimilarityTransform,
+    movingImage: ImageData
+  ): void {
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    const referenceCanvas = document.getElementById(reference.canvasId) as HTMLCanvasElement | null;
+    if (!canvas || !ctx || !referenceCanvas) return;
+
+    const targetWidth = referenceCanvas.width;
+    const targetHeight = referenceCanvas.height;
+
+    const sourceWidth = movingImage.width;
+    const sourceHeight = movingImage.height;
+
+    const resampled = resampleImage(movingImage, targetWidth, targetHeight, transform);
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    ctx.clearRect(0, 0, targetWidth, targetHeight);
+    ctx.putImageData(new ImageData(resampled.data, targetWidth, targetHeight), 0, 0);
+
+    // The effect base has to make the same move, otherwise threshold and tint
+    // would keep recomputing from the unaligned scan.
+    item.originalImageData = new ImageData(
+      new Uint8ClampedArray(resampled.data), targetWidth, targetHeight
+    );
+
+    item.width = targetWidth;
+    item.height = targetHeight;
+    item.wrapperWidth = reference.wrapperWidth ?? targetWidth;
+    item.zoom = reference.zoom ?? 1;
+    item.panX = reference.panX ?? 0;
+    item.panY = reference.panY ?? 0;
+    item.posX = reference.posX;
+    item.posY = reference.posY;
+
+    this.applyPosition(item);
+    this.applyWidth(item);
+    this.rememberAlignment(item, {
+      transform, sourceWidth, sourceHeight, targetWidth, targetHeight,
+    });
+
+    if (item.effectsApplied) this.applyEffects(item);
+    this.updateLayerPreviewFromCanvas(item, canvas);
+  }
+
+  /**
+   * Correct the residual, uneven offset left by the global step — the drift
+   * of paper that has shrunk or buckled.
+   *
+   * The grid is deliberately coarse and the search radius deliberately small.
+   * A dense field with a generous radius would align individual symbols, and
+   * then a note that really was changed would be pulled on top of the one it
+   * replaced: the tool would erase exactly what it exists to find.
+   */
+  async refineAlignment(): Promise<void> {
+    const reference = this.alignmentReference;
+    if (!reference || !this.canAutoAlign) return;
+
+    this.isAligning = true;
+    this.setLoading(true);
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    try {
+      const referenceImage = this.readAlignmentSource(reference);
+      if (!referenceImage) return;
+
+      for (const item of this.items) {
+        if (item === reference) continue;
+        const movingImage = this.readAlignmentSource(item);
+        if (!movingImage) continue;
+        if (movingImage.width !== referenceImage.width ||
+            movingImage.height !== referenceImage.height) {
+          continue;
+        }
+
+        const radius = this.localFieldSearchRadius(item);
+        const field = estimateLocalField(
+          referenceImage, movingImage,
+          { scale: 1, rotation: 0, tx: 0, ty: 0 },
+          this.ALIGN_FIELD_ROWS, this.ALIGN_FIELD_COLS, radius
+        );
+        this.applyDisplacementField(item, field);
+      }
+    } finally {
+      this.isAligning = false;
+      this.setLoading(false);
+    }
+
+    this.scheduleLayerStageUpdate();
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Roughly one staff height: enough for paper drift, too little to drag a
+   * symbol onto its neighbour.
+   */
+  private localFieldSearchRadius(item: CanvasItem): number {
+    const { h } = this.getImagePixelSize(item);
+    return Math.max(3, Math.min(12, Math.round(h / 180)));
+  }
+
+  /**
+   * Turn a displacement field into a warp over the whole page and commit it
+   * through the existing local-transformation machinery, so it is stored and
+   * re-applied like any other warp.
+   */
+  private applyDisplacementField(
+    item: CanvasItem,
+    field: { x: number; y: number; dx: number; dy: number; confidence: number }[][]
+  ): void {
+    const moved = field.flat().some(n => n.dx !== 0 || n.dy !== 0);
+    if (!moved) return;
+
+    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!canvas || !ctx || !this.canReadImageData(canvas.width, canvas.height)) return;
+
+    const rows = field.length;
+    const cols = field[0].length;
+    const width = canvas.width;
+    const height = canvas.height;
+
+    // The lasso covers the whole page: this warp is not a local repair but a
+    // correction of the entire sheet.
+    const lasso: Point2D[] = [
+      { x: 0, y: 0 }, { x: width - 1, y: 0 },
+      { x: width - 1, y: height - 1 }, { x: 0, y: height - 1 },
+    ];
+
+    // Grid nodes pinned to the page edges, so the warp has no untreated
+    // border where content would jump.
+    const points: WarpPoint[][] = [];
+    for (let r = 0; r < rows; r++) {
+      const row: WarpPoint[] = [];
+      for (let c = 0; c < cols; c++) {
+        const node = field[r][c];
+        const dstX = (c * (width - 1)) / (cols - 1);
+        const dstY = (r * (height - 1)) / (rows - 1);
+        // Content currently sitting at dst - d belongs at dst.
+        row.push({ srcX: dstX - node.dx, srcY: dstY - node.dy, dstX, dstY });
+      }
+      points.push(row);
+    }
+
+    const transform: LocalTransform = {
+      lasso,
+      bounds: { minX: 0, minY: 0, maxX: width - 1, maxY: height - 1 },
+      region: { x: 0, y: 0, w: width, h: height },
+      rows,
+      cols,
+      points,
+      feather: 2,
+    };
+    this.updateLocalTransformRegion(item, transform);
+
+    const source = ctx.getImageData(0, 0, width, height);
+    const warped = new ImageData(new Uint8ClampedArray(source.data), width, height);
+    this.warpThroughGrid(source, warped, transform, 1);
+    ctx.putImageData(warped, 0, 0);
+
+    const base = item.originalImageData;
+    if (base && base.width === width && base.height === height) {
+      const warpedBase = new ImageData(new Uint8ClampedArray(base.data), width, height);
+      this.warpThroughGrid(base, warpedBase, transform, 1);
+      item.originalImageData = warpedBase;
+    }
+
+    this.rememberLocalTransform(item, transform, width, height);
+    if (item.effectsApplied) this.applyEffects(item);
+    this.refreshLayerPreview(item);
+  }
+
+  // ----- Storing and re-applying the alignment -----
+
+  private getCommittedAlignment(item: CanvasItem): CommittedAlignment | null {
+    if (item.type === 'pdf') {
+      return item.committedAlignmentByPage?.get(item.currentPage) ?? null;
+    }
+    return item.committedAlignment ?? null;
+  }
+
+  private rememberAlignment(item: CanvasItem, committed: CommittedAlignment): void {
+    if (item.type === 'pdf') {
+      if (!item.committedAlignmentByPage) {
+        item.committedAlignmentByPage = new Map<number, CommittedAlignment>();
+      }
+      item.committedAlignmentByPage.set(item.currentPage, committed);
+      return;
+    }
+    item.committedAlignment = committed;
+  }
+
+  private clearCommittedAlignment(item: CanvasItem): void {
+    if (item.type === 'pdf') {
+      item.committedAlignmentByPage?.delete(item.currentPage);
+      return;
+    }
+    item.committedAlignment = undefined;
+  }
+
+  /** Is any source currently held in the reference's grid? */
+  private hasAnyAlignment(): boolean {
+    return this.items.some(i => this.getCommittedAlignment(i) !== null);
+  }
+
+  /**
+   * Lay the alignment back onto a freshly rendered canvas, before the warps.
+   * Runs at whatever resolution the canvas now has, so a page rendered at a
+   * different size keeps its alignment.
+   */
+  private reapplyCommittedAlignment(item: CanvasItem, canvas: HTMLCanvasElement): void {
+    const committed = this.getCommittedAlignment(item);
+    if (!committed || committed.sourceWidth <= 0) return;
+
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx || !this.canReadImageData(canvas.width, canvas.height)) return;
+
+    const k = canvas.width / committed.sourceWidth;
+    const targetWidth = Math.max(1, Math.round(committed.targetWidth * k));
+    const targetHeight = Math.max(1, Math.round(committed.targetHeight * k));
+    const scaled: SimilarityTransform = {
+      scale: committed.transform.scale,
+      rotation: committed.transform.rotation,
+      tx: committed.transform.tx * k,
+      ty: committed.transform.ty * k,
+    };
+
+    const source = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const resampled = resampleImage(source, targetWidth, targetHeight, scaled);
+
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    ctx.clearRect(0, 0, targetWidth, targetHeight);
+    ctx.putImageData(new ImageData(resampled.data, targetWidth, targetHeight), 0, 0);
+
+    item.width = targetWidth;
+    item.height = targetHeight;
+  }
+
   // ----- Keeping committed warps and re-applying them -----
 
   /** Warps for the current state: per page for a PDF, per item for an image. */
@@ -2689,6 +3091,8 @@ export class Collation implements AfterViewInit, OnDestroy {
     item.committedPerspectiveCorners = undefined;
     // Clear before redrawing, otherwise they would be laid on again right away.
     this.clearCommittedLocalTransforms(item);
+    this.clearCommittedAlignment(item);
+    this.alignmentReports = this.alignmentReports.filter(r => r.itemId !== item.id);
 
     if (item.type === 'pdf') {
       item.committedPerspectiveByPage?.delete(item.currentPage);

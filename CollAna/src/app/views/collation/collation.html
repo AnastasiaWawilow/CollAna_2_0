@@ -462,6 +462,84 @@
               <span>Drag thumbnails to move original layers into alignment.</span>
             </div>
 
+            <!-- Automatic alignment onto a reference source -->
+            <div class="stack-controls-header">
+              <i class="fa fa-crosshairs"></i>
+              <span>Automatic alignment</span>
+            </div>
+
+            <div class="align-panel">
+              @if (items.length < 2) {
+                <div class="align-hint">Import at least two sources to align them.</div>
+              } @else {
+                <label class="align-field">
+                  <span>Reference</span>
+                  <select
+                    class="align-select"
+                    [disabled]="isAligning"
+                    (change)="setAlignmentReference($any($event.target).value)"
+                  >
+                    @for (source of items; track source.id) {
+                      <option
+                        [value]="source.id"
+                        [selected]="source.id === alignmentReference?.id"
+                      >{{ source.fileName }}</option>
+                    }
+                  </select>
+                </label>
+
+                <div class="align-actions">
+                  <button
+                    type="button"
+                    class="align-btn align-btn--primary"
+                    [disabled]="!canAutoAlign"
+                    (click)="autoAlignAll()"
+                    title="Measure scale, rotation and offset, then move every other source onto the reference"
+                  >
+                    <i class="fa fa-crosshairs"></i>
+                    <span>Align to reference</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="align-btn"
+                    [disabled]="!canAutoAlign"
+                    (click)="refineAlignment()"
+                    title="Correct the remaining uneven offset caused by paper distortion"
+                  >
+                    <i class="fa fa-table-cells"></i>
+                    <span>Refine paper distortion</span>
+                  </button>
+                </div>
+
+                @if (alignmentReports.length) {
+                  <div class="align-reports">
+                    @for (report of alignmentReports; track report.itemId) {
+                      <div class="align-report" [class.is-skipped]="!report.applied">
+                        <div class="align-report-head">
+                          <i
+                            class="fa"
+                            [class.fa-check]="report.applied"
+                            [class.fa-triangle-exclamation]="!report.applied"
+                          ></i>
+                          <span class="align-report-name" [title]="report.fileName">{{ report.fileName }}</span>
+                          <span class="align-report-score">{{ (report.score * 100).toFixed(0) }}%</span>
+                        </div>
+                        <div class="align-report-detail">
+                          {{ report.scalePercent > 0 ? '+' : '' }}{{ report.scalePercent.toFixed(2) }}% ·
+                          {{ report.rotationDeg > 0 ? '+' : '' }}{{ report.rotationDeg.toFixed(2) }}° ·
+                          {{ report.shiftX }}/{{ report.shiftY }} px
+                        </div>
+                        @if (report.note) {
+                          <div class="align-report-note">{{ report.note }}</div>
+                        }
+                      </div>
+                    }
+                  </div>
+                }
+              }
+            </div>
+
             <div class="stack-controls-header">
               <i class="fa fa-layer-group"></i>
               <span>Layers & order</span>

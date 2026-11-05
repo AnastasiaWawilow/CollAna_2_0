@@ -1400,3 +1400,139 @@
   }
 }
 
+
+/* ===== AUTOMATIC ALIGNMENT ===== */
+.align-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.align-hint {
+  font-size: 0.78rem;
+  color: rgba(214, 194, 122, 0.55);
+  line-height: 1.35;
+}
+
+.align-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: rgba(214, 194, 122, 0.75);
+}
+
+.align-field > span {
+  flex: 0 0 auto;
+}
+
+.align-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  background: #1a1a1a;
+  color: rgba(214, 194, 122, 0.9);
+  border: 1px solid rgba(214, 194, 122, 0.3);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 0.78rem;
+}
+
+.align-select:focus {
+  outline: none;
+  border-color: rgba(214, 194, 122, 0.6);
+}
+
+.align-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.align-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: transparent;
+  border: 1px solid rgba(214, 194, 122, 0.3);
+  border-radius: 5px;
+  color: rgba(214, 194, 122, 0.85);
+  font-size: 0.78rem;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.align-btn:hover:not(:disabled) {
+  background: rgba(214, 194, 122, 0.1);
+  border-color: rgba(214, 194, 122, 0.6);
+  color: rgba(214, 194, 122, 1);
+}
+
+.align-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.align-btn--primary {
+  border-color: rgba(214, 194, 122, 0.55);
+  color: rgba(214, 194, 122, 1);
+}
+
+.align-reports {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 170px;
+  overflow: auto;
+}
+
+.align-report {
+  padding: 6px 8px;
+  border: 1px solid rgba(214, 194, 122, 0.22);
+  border-left: 2px solid rgba(120, 190, 140, 0.8);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+/* A source that was measured but not moved — the estimate was not trusted. */
+.align-report.is-skipped {
+  border-left-color: rgba(222, 170, 90, 0.9);
+}
+
+.align-report-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: rgba(214, 194, 122, 0.9);
+}
+
+.align-report-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.align-report-score {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  color: rgba(214, 194, 122, 0.65);
+}
+
+.align-report-detail {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: rgba(214, 194, 122, 0.55);
+}
+
+.align-report-note {
+  margin-top: 3px;
+  font-size: 0.72rem;
+  color: rgba(222, 170, 90, 0.9);
+  line-height: 1.3;
+}
