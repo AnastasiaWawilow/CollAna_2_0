@@ -1281,6 +1281,50 @@
   user-select: none;
 }
 
+/* Tool picker — what the next press in the viewport means */
+.lt-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding: 2px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(214, 194, 122, 0.2);
+  border-radius: 5px;
+}
+
+.lt-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  background: transparent;
+  border: none;
+  border-radius: 3px;
+  color: rgba(214, 194, 122, 0.75);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.lt-tool i {
+  font-size: 10px;
+}
+
+.lt-tool:hover {
+  color: rgba(214, 194, 122, 1);
+  background: rgba(214, 194, 122, 0.12);
+}
+
+.lt-tool.is-active {
+  background: #d6c27a;
+  color: #1a1a1a;
+}
+
 .lt-step {
   flex-shrink: 0;
   padding: 2px 8px;
@@ -1392,6 +1436,16 @@
   transform: translate(-50%, -50%) scale(1.55);
   background: #fff;
   cursor: grabbing;
+}
+
+/* Placed by hand: square and a touch larger, so it is never mistaken for
+   a raster node — the two behave differently when reset. */
+.lt-handle--free {
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  border-width: 2.5px;
+  z-index: 21;
 }
 
 @media (max-width: 768px) {

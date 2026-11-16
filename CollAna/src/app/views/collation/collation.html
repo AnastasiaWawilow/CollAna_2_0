@@ -234,6 +234,38 @@
                   <span class="lt-hint">{{ getLocalTransformHint(item) }}</span>
 
                   @if (item.localTransform) {
+                    <div class="lt-tools">
+                      <button
+                        type="button"
+                        class="lt-tool"
+                        [class.is-active]="ltTool === 'grid'"
+                        (click)="setLocalTransformTool('grid')"
+                        title="Grid — drag the raster points, drag empty space to pan"
+                      >
+                        <i class="fa fa-table-cells"></i><span>Grid</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="lt-tool"
+                        [class.is-active]="ltTool === 'point'"
+                        (click)="setLocalTransformTool('point')"
+                        title="Point — click to set a point of your own anywhere"
+                      >
+                        <i class="fa fa-location-dot"></i><span>Point</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="lt-tool"
+                        [class.is-active]="ltTool === 'line'"
+                        (click)="setLocalTransformTool('line')"
+                        title="Line — draw along a feature that should be straight"
+                      >
+                        <i class="fa fa-pen-nib"></i><span>Line</span>
+                      </button>
+                    </div>
+
                     <label class="lt-field" title="Grid density — more points allow finer warping">
                       <span>Grid</span>
                       <select
@@ -265,10 +297,21 @@
                       type="button"
                       class="lt-btn lt-btn--ghost"
                       (click)="resetLocalTransformGrid(item)"
-                      title="Reset grid"
+                      title="Put everything that was dragged back"
                     >
                       <i class="fa fa-rotate-left"></i>
                     </button>
+
+                    @if (hasFreeControlPoints(item)) {
+                      <button
+                        type="button"
+                        class="lt-btn lt-btn--ghost"
+                        (click)="clearFreeControlPoints(item)"
+                        title="Remove the points and lines placed by hand"
+                      >
+                        <i class="fa fa-eraser"></i>
+                      </button>
+                    }
 
                     <button
                       type="button"
@@ -308,7 +351,7 @@
                   class="canvas-viewport"
                   [id]="'viewport-' + item.id"
                   [class.perspective-active]="item.perspectiveMode"
-                  [class.lt-drawing]="item.localTransformMode && !item.localTransform"
+                  [class.lt-drawing]="item.localTransformMode && (!item.localTransform || ltTool !== 'grid')"
                   (mousedown)="onViewportMouseDown($event, item)"
                   (wheel)="onZoomWheel($event, item)"
                 >
@@ -376,7 +419,48 @@
                         opacity="0.4"
                       />
                     }
+
+                    <!-- Lines drawn by hand, drawn heavier than the raster -->
+                    @for (path of getFreeLinePaths(item); track path.id) {
+                      <polyline
+                        [attr.points]="path.points"
+                        fill="none"
+                        [attr.stroke]="item.tintColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        opacity="0.95"
+                      />
+                    }
+
+                    @if (getFreeLineDrawPoints(item); as stroke) {
+                      <polyline
+                        [attr.points]="stroke"
+                        fill="none"
+                        [attr.stroke]="item.tintColor"
+                        stroke-width="2"
+                        stroke-dasharray="6 4"
+                        opacity="0.9"
+                      />
+                    }
                   </svg>
+
+                  @for (handle of getFreeHandles(item); track handle.id) {
+                    <div
+                      class="lt-handle lt-handle--free"
+                      [class.is-moved]="handle.moved"
+                      [class.is-dragging]="freeHandleDrag?.point === handle.point"
+                      [style.left.px]="handle.x"
+                      [style.top.px]="handle.y"
+                      [style.color]="item.tintColor"
+                      [style.border-color]="item.tintColor"
+                      (mousedown)="onFreeHandleDown($event, item, handle.point)"
+                      (dblclick)="onFreeHandleDblClick($event, item, handle.point)"
+                      (contextmenu)="removeFreeHandle($event, item, handle.point, handle.line)"
+                      title="Drag to warp · double-click to reset · right-click to remove"
+                    ></div>
+                  }
+
                   @for (handle of getWarpHandles(item); track handle.row * 100 + handle.col) {
                     <div
                       class="lt-handle"
