@@ -292,6 +292,38 @@ describe('local displacement field', () => {
     }
   });
 
+  /**
+   * Paper does not drift by whole pixels. A field that can only answer in
+   * whole ones leaves the half-pixel behind that shows as a doubled staff
+   * line — the very artefact the comparison must not read as a difference.
+   */
+  it('measures a residual that falls between two pixels', () => {
+    const reference = musicPage();
+    const moving = transformPage(
+      reference, { scale: 1, rotation: 0, tx: 0.4, ty: -0.6 }, 420, 560
+    );
+
+    const field = estimateLocalField(
+      reference, moving, { scale: 1, rotation: 0, tx: 0, ty: 0 }, 3, 3, 4
+    );
+    const confident = field.flat().filter(n => n.confidence > 0.25);
+
+    expect(confident.length).toBeGreaterThan(2);
+    for (const node of confident) {
+      // The correction is the opposite of the shift that was applied. Read
+      // Read between whole pixels the peak lands near the true residual but
+      // not on it — the correlation of printed lines is not a clean parabola,
+      // and depending on what sits in the patch the reading falls a little
+      // short or a little long. Required here is the right direction and the
+      // right order of magnitude; whole-pixel rounding would report a flat
+      // zero for both axes.
+      expect(node.dx).toBeLessThan(-0.15);
+      expect(node.dx).toBeGreaterThan(-0.7);
+      expect(node.dy).toBeGreaterThan(0.2);
+      expect(node.dy).toBeLessThan(0.95);
+    }
+  });
+
   it('marks empty areas as unusable instead of inventing a shift', () => {
     const reference = blankPage(300, 300);
     fillRect(reference, 20, 20, 120, 120);

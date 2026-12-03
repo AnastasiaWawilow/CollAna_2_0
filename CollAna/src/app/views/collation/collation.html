@@ -599,23 +599,44 @@
                 @if (alignmentReports.length) {
                   <div class="align-reports">
                     @for (report of alignmentReports; track report.itemId) {
-                      <div class="align-report" [class.is-skipped]="!report.applied">
+                      <div
+                        class="align-report"
+                        [class.is-skipped]="!report.applied"
+                        [class.is-uncertain]="report.applied && report.uncertain"
+                      >
                         <div class="align-report-head">
                           <i
                             class="fa"
-                            [class.fa-check]="report.applied"
+                            [class.fa-check]="report.applied && !report.uncertain"
+                            [class.fa-circle-question]="report.applied && report.uncertain"
                             [class.fa-triangle-exclamation]="!report.applied"
                           ></i>
                           <span class="align-report-name" [title]="report.fileName">{{ report.fileName }}</span>
                           <span class="align-report-score">{{ (report.score * 100).toFixed(0) }}%</span>
                         </div>
                         <div class="align-report-detail">
-                          {{ report.scalePercent > 0 ? '+' : '' }}{{ report.scalePercent.toFixed(2) }}% ·
-                          {{ report.rotationDeg > 0 ? '+' : '' }}{{ report.rotationDeg.toFixed(2) }}° ·
-                          {{ report.shiftX }}/{{ report.shiftY }} px
+                          @if (report.kind === 'global') {
+                            {{ report.scalePercent > 0 ? '+' : '' }}{{ report.scalePercent.toFixed(2) }}% ·
+                            {{ report.rotationDeg > 0 ? '+' : '' }}{{ report.rotationDeg.toFixed(2) }}° ·
+                            {{ report.shiftX }}/{{ report.shiftY }} px
+                          } @else {
+                            paper drift up to {{ report.shiftX }}/{{ report.shiftY }} px
+                          }
                         </div>
                         @if (report.note) {
                           <div class="align-report-note">{{ report.note }}</div>
+                        }
+                        @if (!report.applied && report.transform) {
+                          <button
+                            type="button"
+                            class="align-report-apply"
+                            [disabled]="isAligning"
+                            (click)="applyReportedAlignment(report)"
+                            title="Move this source onto the reference with the measurement above, even though the agreement is low"
+                          >
+                            <i class="fa fa-arrow-right-to-bracket"></i>
+                            <span>Apply anyway</span>
+                          </button>
                         }
                       </div>
                     }

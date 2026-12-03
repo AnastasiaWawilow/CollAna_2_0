@@ -255,7 +255,7 @@ function otsuThreshold(values: Float32Array): number {
  * estimated with a wide blur and divided out, so that an uneven scan does not
  * lose its darker half to a single global threshold.
  */
-export function buildInkMask(img: ImageLike): InkMask {
+function normaliseIllumination(img: ImageLike): Float32Array {
   const { width, height } = img;
   const gray = toGray(img);
 
@@ -267,11 +267,96 @@ export function buildInkMask(img: ImageLike): InkMask {
     const bg = Math.max(1, background[i]);
     normalised[i] = Math.min(255, (gray[i] / bg) * 255);
   }
+  return normalised;
+}
 
+export function buildInkMask(img: ImageLike): InkMask {
+  const normalised = normaliseIllumination(img);
   const threshold = otsuThreshold(normalised);
-  const data = new Uint8Array(gray.length);
-  for (let i = 0; i < gray.length; i++) {
+  const data = new Uint8Array(normalised.length);
+  for (let i = 0; i < normalised.length; i++) {
     data[i] = normalised[i] < threshold ? 1 : 0;
+  }
+  return { data, width: img.width, height: img.height };
+}
+
+/**
+ * How much of each pixel is covered by ink, 0..1 — the same measurement as
+ * the mask, but without the final rounding to yes or no.
+ *
+ * That rounding is what puts a floor under the accuracy of every match. A
+ * staff line does not begin and end on a pixel boundary: the pixel at its
+ * edge is half paper, half ink, and that half is precisely where the sub-
+ * pixel position of the line is written down. Threshold it and the line
+ * snaps to whole pixels, and two scans that differ by a third of a pixel
+ * become indistinguishable from two that line up exactly.
+ *
+ * The mask is still what the staff measurements and the skew need — run
+ * lengths want a yes or no. The matching, which is where fractions of a
+ * pixel decide, works on this.
+ */
+export function buildInkCoverage(img: ImageLike): DensityMap {
+  const normalised = normaliseIllumination(img);
+  const threshold = otsuThreshold(normalised);
+
+  // Where "fully ink" sits: the average of everything the threshold calls
+  // ink. Taking the darkest pixel instead would let a single speck of dirt
+  // decide the scale for the whole page.
+  let inkSum = 0;
+  let inkCount = 0;
+  for (let i = 0; i < normalised.length; i++) {
+    if (normalised[i] < threshold) {
+      inkSum += normalised[i];
+      inkCount++;
+    }
+  }
+  const paper = 255;
+  const ink = inkCount > 0 ? inkSum / inkCount : 0;
+  const span = Math.max(1, paper - ink);
+
+  const data = new Float32Array(normalised.length);
+  for (let i = 0; i < normalised.length; i++) {
+    data[i] = Math.max(0, Math.min(1, (paper - normalised[i]) / span));
+  }
+  return { data, width: img.width, height: img.height };
+}
+
+/**
+ * The same coverage with the staff lines taken out.
+ *
+ * Staff lines run the width of the system, and in a printed score they carry
+ * most of the ink on the page. That is what makes the vertical alignment so
+ * firm — and the horizontal one so soft. Slide the page sideways and the
+ * lines still lie on each other: measured against two scans of one print, a
+ * ten-pixel horizontal error costs one per cent of overlap, while two pixels
+ * vertically cost twenty. The horizontal position is decided by a minority
+ * of the ink, and it loses.
+ *
+ * With the lines gone, that minority is all that is left: bar lines, stems,
+ * note heads — upright things, which is precisely what pins a page down
+ * sideways. This map is used for nothing else; the staff lines are needed
+ * everywhere the vertical fit is at stake.
+ *
+ * Removal is by run length: a staff line is an unbroken horizontal run of
+ * ink far longer than any symbol is wide. Stems are upright and their runs
+ * are a pixel or two; a note head is about one staff space across.
+ */
+export function suppressStaffLines(density: DensityMap, staffHeight: number): DensityMap {
+  const { width, height } = density;
+  const minRun = Math.max(8, Math.round(staffHeight * 4));
+  const data = Float32Array.from(density.data);
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let start = -1;
+    for (let x = 0; x <= width; x++) {
+      const inked = x < width && density.data[row + x] > 0.35;
+      if (inked && start < 0) start = x;
+      if (!inked && start >= 0) {
+        if (x - start >= minRun) data.fill(0, row + start, row + x);
+        start = -1;
+      }
+    }
   }
   return { data, width, height };
 }
@@ -600,6 +685,46 @@ function correlate(
 }
 
 /**
+ * Where a parabola through three neighbouring scores has its peak, as an
+ * offset from the middle one, in [-0.5, 0.5].
+ *
+ * Every search in this module steps in whole units — a pixel, a grid step —
+ * and that is the floor of its accuracy. But the true optimum rarely sits on
+ * a step: it lies between two of them, and the three scores around it say
+ * where. On a page whose staff lines are two pixels thick, half a pixel is
+ * the difference between one line and two.
+ */
+function parabolaPeak(before: number, middle: number, after: number): number {
+  const curvature = before - 2 * middle + after;
+  // Flat or a minimum rather than a maximum: nothing to read off.
+  if (!(curvature < 0)) return 0;
+  const offset = (0.5 * (before - after)) / curvature;
+  return Math.max(-0.5, Math.min(0.5, offset));
+}
+
+/**
+ * The shift that holds after the whole-pixel search, measured to a fraction
+ * of a pixel from the scores on either side of it.
+ */
+function subPixelShift(
+  ref: DensityMap,
+  mov: WarpedDensity,
+  dx: number,
+  dy: number
+): { dx: number; dy: number } {
+  const middle = correlate(ref, mov, dx, dy).score;
+  const left = correlate(ref, mov, dx - 1, dy).score;
+  const right = correlate(ref, mov, dx + 1, dy).score;
+  const up = correlate(ref, mov, dx, dy - 1).score;
+  const down = correlate(ref, mov, dx, dy + 1).score;
+
+  return {
+    dx: dx + parabolaPeak(left, middle, right),
+    dy: dy + parabolaPeak(up, middle, down),
+  };
+}
+
+/**
  * Best shift, ranked by match quality but penalised for shrinking overlap.
  *
  * Without that penalty a music page defeats the search: six near-identical
@@ -685,6 +810,111 @@ function topTranslations(
   return picked;
 }
 
+/** Scale, rotation and shift as one estimate, with the score behind it. */
+interface Estimate {
+  scale: number;
+  rotation: number;
+  /** Shift in full-resolution pixels, regardless of the level it was won on. */
+  tx: number;
+  ty: number;
+  score: number;
+}
+
+/**
+ * Where the centre of the moving image lands under a transform.
+ *
+ * Scaling or turning the page swings it around the origin, so the best shift
+ * moves with it. Predicting that move keeps the shift search window small
+ * instead of having to be wide enough to cover it.
+ */
+function centreOffset(
+  t: { scale: number; rotation: number },
+  cx: number,
+  cy: number
+): { x: number; y: number } {
+  const cos = Math.cos(t.rotation);
+  const sin = Math.sin(t.rotation);
+  return {
+    x: t.scale * (cos * cx - sin * cy),
+    y: t.scale * (sin * cx + cos * cy),
+  };
+}
+
+/**
+ * One joint correction of scale, rotation and shift on a single pyramid level.
+ *
+ * Nine settings are tried — one step either way in scale and in rotation — and
+ * the shift is searched afresh for each of them, because turning or resizing
+ * the page moves the best shift along with it. The winner is then read between
+ * the steps: the scores of its neighbours say where the true optimum lies, and
+ * that is what lifts the result below the step size this level can resolve.
+ */
+function refineOnLevel(
+  ref: DensityMap,
+  mov: DensityMap,
+  current: Estimate,
+  factor: number,
+  scaleStep: number,
+  rotationStep: number,
+  searchRadius: number,
+  minOverlapFraction: number
+): Estimate {
+  const cx = mov.width / 2;
+  const cy = mov.height / 2;
+  const anchor = centreOffset(current, cx, cy);
+
+  const scores: number[][] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  let best = { ...current, score: -1 };
+  let bestI = 0;
+  let bestJ = 0;
+
+  for (let i = -1; i <= 1; i++) {
+    const candidateScale = current.scale * (1 + scaleStep * i);
+    for (let j = -1; j <= 1; j++) {
+      const candidate = {
+        scale: candidateScale,
+        rotation: current.rotation + rotationStep * j,
+      };
+      const warped = warpDensity(
+        mov, ref.width, ref.height, { ...candidate, tx: 0, ty: 0 }
+      );
+
+      const moved = centreOffset(candidate, cx, cy);
+      const found = searchTranslation(
+        ref, warped,
+        Math.round(current.tx * factor + anchor.x - moved.x),
+        Math.round(current.ty * factor + anchor.y - moved.y),
+        searchRadius, minOverlapFraction
+      );
+
+      scores[i + 1][j + 1] = found.score;
+      if (found.score > best.score) {
+        const sub = subPixelShift(ref, warped, found.dx, found.dy);
+        best = {
+          ...candidate,
+          tx: sub.dx / factor,
+          ty: sub.dy / factor,
+          score: found.score,
+        };
+        bestI = i;
+        bestJ = j;
+      }
+    }
+  }
+
+  // Only a winner in the middle has a measured neighbour on both sides. One at
+  // the edge means the optimum lies further out than this pass reached — the
+  // next pass, or the next level, starts from there and carries on.
+  if (bestI === 0 && bestJ === 0) {
+    const scaleOffset = parabolaPeak(scores[0][1], scores[1][1], scores[2][1]);
+    const rotationOffset = parabolaPeak(scores[1][0], scores[1][1], scores[1][2]);
+    best.scale = current.scale * (1 + scaleStep * scaleOffset);
+    best.rotation = current.rotation + rotationStep * rotationOffset;
+  }
+
+  return best;
+}
+
 // ---------------------------------------------------------------------------
 // Global alignment
 // ---------------------------------------------------------------------------
@@ -721,8 +951,10 @@ export function estimateAlignment(
     warnings.push('staff-metrics-unavailable');
   }
 
-  const refDensity = maskToDensity(refMask);
-  const movDensity = maskToDensity(movMask);
+  // Matched on coverage, not on the mask: the soft edge of a line is where
+  // its position below one pixel is recorded — see buildInkCoverage.
+  const refDensity = buildInkCoverage(reference);
+  const movDensity = buildInkCoverage(moving);
   const refPyramid = buildPyramid(refDensity, opts.coarsestSize);
   const movPyramid = buildPyramid(movDensity, opts.coarsestSize);
 
@@ -864,23 +1096,53 @@ export function estimateAlignment(
     }
   }
 
-  // --- walk the pyramid down, refining the shift each time -----------------
+  // --- walk the pyramid down, refining the whole estimate each time --------
+  //
+  // Scale and rotation are refined along with the shift, not only the shift.
+  // The block above works on a level where the page is a few hundred pixels
+  // tall; half a degree of skew moves nothing there, so a rotation that is
+  // plainly wrong scores as well as the right one. The error only becomes
+  // visible further down — and if the walk down can correct nothing but the
+  // shift, it carries that wrong rotation all the way to full resolution,
+  // where it costs several pixels at the page edges. The result is an
+  // alignment that looks askew and a score so low that it is then discarded
+  // as untrustworthy.
+  //
+  // The step is therefore tied to the level: one pixel at this resolution is
+  // the smallest correction that can be seen here. Two passes per level, the
+  // second at half the step, then the parabola between the steps — that is
+  // what brings the staff lines onto each other rather than merely near.
   let score = 0;
   for (let level = midLevel - 1; level >= 0; level--) {
     const levelRef = refPyramid[level];
+    const movLevel = movPyramid[level];
     const factor = 1 / (1 << level);
-    const warped = warpDensity(
-      movPyramid[level], levelRef.width, levelRef.height,
-      { scale, rotation, tx: 0, ty: 0 }
-    );
-    const found = searchTranslation(
-      levelRef, warped,
-      Math.round(tx * factor), Math.round(ty * factor),
-      2, opts.minOverlapFraction
-    );
-    tx = found.dx / factor;
-    ty = found.dy / factor;
-    score = found.score;
+
+    let estimate: Estimate = { scale, rotation, tx, ty, score };
+    let scaleStep = 1 / Math.max(32, levelRef.width);
+    let rotationStep = 1 / Math.max(32, levelRef.height);
+    // Full resolution gets a single pass: it is where the staff lines are
+    // actually two pixels thick and the estimate has to be right, but it is
+    // also where every warp costs a whole page, so it refines once and the
+    // parabola does the rest. The levels above it, being cheap, settle twice.
+    const passes = level === 0 ? 1 : 2;
+
+    for (let pass = 0; pass < passes; pass++) {
+      // The first pass may still have to travel; the second only settles.
+      const radius = pass === 0 && level > 0 ? 2 : 1;
+      estimate = refineOnLevel(
+        levelRef, movLevel, estimate, factor,
+        scaleStep, rotationStep, radius, opts.minOverlapFraction
+      );
+      scaleStep /= 2;
+      rotationStep /= 2;
+    }
+
+    scale = estimate.scale;
+    rotation = estimate.rotation;
+    tx = estimate.tx;
+    ty = estimate.ty;
+    score = estimate.score;
   }
 
   if (score <= 0) {
@@ -932,10 +1194,10 @@ export function estimateLocalField(
   cols: number,
   searchRadius: number
 ): FieldNode[][] {
-  const refMask = buildInkMask(reference);
-  const movMask = buildInkMask(moving);
-  const refDensity = maskToDensity(refMask);
-  const warped = warpDensity(maskToDensity(movMask), reference.width, reference.height, transform);
+  const refDensity = buildInkCoverage(reference);
+  const warped = warpDensity(
+    buildInkCoverage(moving), reference.width, reference.height, transform
+  );
 
   // The patch covers most of the node's own cell. Anything much smaller
   // lands in the gap between two systems on a sparse page and reports "no
@@ -985,6 +1247,9 @@ function matchPatch(
 
   let best = { dx: 0, dy: 0, score: -1 };
   let secondBest = -1;
+  // Kept so the peak can be read between the whole pixels afterwards.
+  const span = 2 * radius + 1;
+  const scores = new Float32Array(span * span).fill(-1);
 
   for (let dy = -radius; dy <= radius; dy++) {
     for (let dx = -radius; dx <= radius; dx++) {
@@ -1010,6 +1275,7 @@ function matchPatch(
 
       if (seen < area * 0.5 || refSq === 0 || movSq === 0) continue;
       const score = dot / Math.sqrt(refSq * movSq);
+      scores[(dy + radius) * span + (dx + radius)] = score;
       if (score > best.score) {
         secondBest = best.score;
         best = { dx, dy, score };
@@ -1033,7 +1299,21 @@ function matchPatch(
   const margin = secondBest > 0 ? Math.max(0, best.score - secondBest) : best.score;
   const confidence = Math.max(0, Math.min(1, best.score * (0.5 + Math.min(0.5, margin * 10))));
 
-  return { dx: best.dx, dy: best.dy, confidence };
+  // Paper drift is not a whole number of pixels, and rounding it to one would
+  // leave exactly the half-pixel offset that shows up as a doubled staff line.
+  // The peak is interior — the edge case returned above — so both neighbours
+  // were measured.
+  const at = (dx: number, dy: number) => scores[(dy + radius) * span + (dx + radius)];
+  const left = at(best.dx - 1, best.dy);
+  const right = at(best.dx + 1, best.dy);
+  const up = at(best.dx, best.dy - 1);
+  const down = at(best.dx, best.dy + 1);
+
+  return {
+    dx: best.dx + (left >= 0 && right >= 0 ? parabolaPeak(left, best.score, right) : 0),
+    dy: best.dy + (up >= 0 && down >= 0 ? parabolaPeak(up, best.score, down) : 0),
+    confidence,
+  };
 }
 
 /**

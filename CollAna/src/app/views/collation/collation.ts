@@ -12,8 +12,10 @@ import { NgbDropdownModule, NgbNavModule } from '@ng-bootstrap/ng-bootstrap';
 import * as pdfjsLib from 'pdfjs-dist';
 import { jsPDF } from 'jspdf';
 import {
+  buildInkMask,
   estimateAlignment,
   estimateLocalField,
+  estimateStaffMetrics,
   resampleImage,
   type CommittedAlignment,
   type SimilarityTransform,
@@ -161,13 +163,34 @@ export interface CanvasItem {
   /** Automatic alignment onto the reference, applied before the warps. */
   committedAlignment?: CommittedAlignment;
   committedAlignmentByPage?: Map<number, CommittedAlignment>;
+  /** Pixel width of the imported file — the alignment may measure up to it. */
+  sourceWidth?: number;
+}
+
+/**
+ * A source read for measuring, with how much larger it is than the canvas it
+ * is displayed on — see `readAlignmentSourceForMeasuring`.
+ */
+interface AlignmentSource {
+  image: ImageData;
+  factor: number;
 }
 
 /** What the automatic alignment did to one source, for the panel to show. */
 export interface AlignmentReport {
   itemId: string;
   fileName: string;
+  /** Which of the two steps wrote this line — they report different numbers. */
+  kind: 'global' | 'local';
   applied: boolean;
+  /** Applied, but the agreement was thin enough to deserve a second look. */
+  uncertain?: boolean;
+  /**
+   * What was measured, kept whether or not it was applied: a measurement the
+   * tool does not trust is still the only one there is, and re-measuring it
+   * costs seconds.
+   */
+  transform?: SimilarityTransform;
   /** Ink overlap after alignment, 0..1. */
   score: number;
   scalePercent: number;
@@ -1263,6 +1286,10 @@ export class Collation implements AfterViewInit, OnDestroy {
       const availableWidth = this.getAvailableCanvasWidth();
       const { w, h } = this.fitImageSize(img.naturalWidth, img.naturalHeight, availableWidth);
       item.width = w;
+      // What the file actually holds. The canvas shows far less of it, and
+      // the alignment is allowed to go back to this — see
+      // `readAlignmentSourceForMeasuring`.
+      item.sourceWidth = img.naturalWidth;
 
       setTimeout(() => {
         const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
@@ -2918,8 +2945,34 @@ export class Collation implements AfterViewInit, OnDestroy {
   // flat. The local one is optional because it is also the one that can do
   // damage — see `refineAlignment`.
 
-  /** Below this overlap the estimate is reported but not applied. */
-  readonly ALIGN_MIN_SCORE = 0.45;
+  // Two marks on the same scale, because "do I trust this" and "is this
+  // usable at all" are different questions. Measured against scans of one
+  // print, a correct estimate lands between 0.8 and 1.0; two unrelated images
+  // land near 0.1. In between lies everything that is right but hard —
+  // foxing, bleed-through, a page that was photographed rather than scanned.
+  // Refusing that band outright is what made the button look dead, so it is
+  // applied and flagged instead, and the user decides by looking.
+
+  /** Below this the estimate did not lock on; it is offered, not applied. */
+  readonly ALIGN_MIN_SCORE = 0.3;
+  /** Below this it is applied but marked as needing a look. */
+  readonly ALIGN_TRUST_SCORE = 0.6;
+
+  /**
+   * Staff height the measurement wants, in pixels.
+   *
+   * The scale between two sources is read off the staff height, so that
+   * height is the ruler the whole alignment is built on. Displayed, a page
+   * sits at whatever width the window gives it — around 900 px, where a staff
+   * is under five pixels tall and the ruler has about four marks on it. Two
+   * scans then differ by less than one mark, and the search settles on a
+   * scale that lays each staff line on its neighbour: the page looks aligned
+   * and is one line out. Measured against these scans the answer becomes
+   * stable from roughly six pixels upwards, so nine leaves room.
+   */
+  readonly ALIGN_TARGET_STAFF_PX = 9;
+  /** Ceiling for one measurement, so a 50-megapixel scan cannot stall it. */
+  readonly ALIGN_MAX_MEASURE_PIXELS = 4_000_000;
   /** Nodes of the refinement grid. Coarse on purpose, see `refineAlignment`. */
   readonly ALIGN_FIELD_ROWS = 5;
   readonly ALIGN_FIELD_COLS = 4;
@@ -2960,9 +3013,17 @@ export class Collation implements AfterViewInit, OnDestroy {
     await new Promise<void>(resolve => setTimeout(resolve, 0));
 
     try {
+      // Read at measuring resolution before anything is measured: the step
+      // is asynchronous (a page has to be rendered again), and doing it per
+      // pair would render the reference once per source.
+      const referenceSource = await this.readAlignmentSourceForMeasuring(reference);
+
       for (const item of this.items) {
         if (item === reference) continue;
-        this.alignmentReports.push(this.alignItemToReference(item, reference));
+        const movingSource = await this.readAlignmentSourceForMeasuring(item);
+        this.alignmentReports.push(
+          this.alignItemToReference(item, reference, referenceSource, movingSource)
+        );
       }
     } finally {
       this.isAligning = false;
@@ -2974,10 +3035,16 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
-  private alignItemToReference(item: CanvasItem, reference: CanvasItem): AlignmentReport {
+  private alignItemToReference(
+    item: CanvasItem,
+    reference: CanvasItem,
+    referenceSource: AlignmentSource | null,
+    movingSource: AlignmentSource | null
+  ): AlignmentReport {
     const report: AlignmentReport = {
       itemId: item.id,
       fileName: item.fileName,
+      kind: 'global',
       applied: false,
       score: 0,
       scalePercent: 0,
@@ -2987,33 +3054,184 @@ export class Collation implements AfterViewInit, OnDestroy {
       note: '',
     };
 
-    const referenceImage = this.readAlignmentSource(reference);
     const movingImage = this.readAlignmentSource(item);
-    if (!referenceImage || !movingImage) {
+    if (!referenceSource || !movingSource || !movingImage) {
       report.note = 'Image data not readable';
       return report;
     }
 
-    const result = estimateAlignment(referenceImage, movingImage);
-    const t = result.transform;
+    // One source that cannot be measured must not take the whole run down
+    // with it — the others still deserve their alignment, and the reason has
+    // to reach the panel instead of only the console.
+    let result: ReturnType<typeof estimateAlignment>;
+    try {
+      result = estimateAlignment(referenceSource.image, movingSource.image);
+    } catch (error) {
+      console.error('Alignment failed:', item.fileName, error);
+      report.note = 'Measurement failed';
+      return report;
+    }
+    const t = this.toCanvasTransform(result.transform, referenceSource, movingSource);
 
     report.score = result.score;
     report.scalePercent = (t.scale - 1) * 100;
     report.rotationDeg = (t.rotation * 180) / Math.PI;
     report.shiftX = Math.round(t.tx);
     report.shiftY = Math.round(t.ty);
+    // Kept so the panel can offer the measurement that was not trusted
+    // instead of throwing it away — see `applyReportedAlignment`.
+    report.transform = t;
 
     if (result.score < this.ALIGN_MIN_SCORE) {
-      report.note = 'Too little agreement — not applied';
+      report.note = 'Did not lock on — apply it anyway only if the preview looks right';
       return report;
     }
-    if (result.warnings.includes('staff-metrics-unavailable')) {
+    if (result.score < this.ALIGN_TRUST_SCORE) {
+      report.uncertain = true;
+      report.note = 'Little agreement — applied, please check';
+    } else if (result.warnings.includes('staff-metrics-unavailable')) {
       report.note = 'No staves found, scale guessed from the page';
     }
 
-    this.applyAlignment(item, reference, t, movingImage);
-    report.applied = true;
+    report.applied = this.applyAlignment(item, reference, t, movingImage);
+    if (!report.applied) report.note = 'Canvas not ready — nothing applied';
     return report;
+  }
+
+  /**
+   * Apply an estimate the automatic run did not trust.
+   *
+   * The score says how much ink ended up on top of ink, and there is material
+   * it is simply pessimistic about: heavy foxing, show-through from the back,
+   * a page photographed at an angle. The measurement can still be right, and
+   * the one thing better than the score at judging it is the user looking at
+   * the two layers. So the number stays as it is, and the decision moves to
+   * where it can actually be made.
+   */
+  applyReportedAlignment(report: AlignmentReport): void {
+    const reference = this.alignmentReference;
+    const item = this.items.find(i => i.id === report.itemId);
+    if (!reference || !item || !report.transform || report.applied) return;
+
+    const movingImage = this.readAlignmentSource(item);
+    if (!movingImage) {
+      report.note = 'Image data not readable';
+      this.cdr.detectChanges();
+      return;
+    }
+
+    report.applied = this.applyAlignment(item, reference, report.transform, movingImage);
+    report.uncertain = report.applied;
+    report.note = report.applied
+      ? 'Applied by hand — compare the staff lines'
+      : 'Canvas not ready — nothing applied';
+
+    this.refreshLayerPreview(reference);
+    this.scheduleLayerStageUpdate();
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Read a source at a resolution the measurement can work with, rather than
+   * at the one it happens to be displayed at.
+   *
+   * A scan arrives with four thousand pixels across and is drawn at nine
+   * hundred. Everything the alignment needs is in the difference: at display
+   * size a staff is four pixels tall, and the staff height is what the scale
+   * between two sources is read from. So the page is rendered again, large
+   * enough for that ruler to have marks on it — see ALIGN_TARGET_STAFF_PX —
+   * and `factor` records how much larger, so the result can be carried back
+   * into the coordinates the canvases actually use.
+   */
+  private async readAlignmentSourceForMeasuring(
+    item: CanvasItem
+  ): Promise<AlignmentSource | null> {
+    const displayed = this.readAlignmentSource(item);
+    if (!displayed) return null;
+
+    const staff = estimateStaffMetrics(buildInkMask(displayed))?.staffHeight ?? 0;
+    if (staff <= 0) return { image: displayed, factor: 1 };
+
+    const wanted = this.ALIGN_TARGET_STAFF_PX / staff;
+    const budget = Math.sqrt(
+      this.ALIGN_MAX_MEASURE_PIXELS / (displayed.width * displayed.height)
+    );
+    // A PDF can be rendered at any size; a photograph cannot be enlarged
+    // beyond what was photographed without inventing the extra pixels.
+    const native = item.type === 'pdf'
+      ? Infinity
+      : (item.sourceWidth ?? displayed.width) / displayed.width;
+    const factor = Math.min(wanted, budget, native);
+
+    // Below this the re-render costs more than the sharper ruler is worth.
+    if (factor <= 1.1) return { image: displayed, factor: 1 };
+
+    const enlarged = await this.renderSourceAtWidth(item, Math.round(displayed.width * factor));
+    if (!enlarged) return { image: displayed, factor: 1 };
+    return { image: enlarged, factor: enlarged.width / displayed.width };
+  }
+
+  /**
+   * Carry a transform measured between two enlarged sources back into the
+   * coordinates of the canvases it will be applied to.
+   *
+   * Both sides were enlarged, and not necessarily by the same amount: the
+   * shift shrinks by the reference's factor, while the scale also has to
+   * account for the moving source having been enlarged differently.
+   */
+  private toCanvasTransform(
+    transform: SimilarityTransform,
+    reference: AlignmentSource,
+    moving: AlignmentSource
+  ): SimilarityTransform {
+    return {
+      scale: (transform.scale * moving.factor) / reference.factor,
+      rotation: transform.rotation,
+      tx: transform.tx / reference.factor,
+      ty: transform.ty / reference.factor,
+    };
+  }
+
+  /**
+   * Draw a source into an offscreen canvas at the given width. Offscreen on
+   * purpose: the visible canvas keeps the resolution it is displayed at, and
+   * nothing the user sees moves because something is being measured.
+   */
+  private async renderSourceAtWidth(item: CanvasItem, width: number): Promise<ImageData | null> {
+    try {
+      if (item.type === 'pdf') {
+        const page = await item.pdfDoc.getPage(item.currentPage);
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: width / base.width });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return null;
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        return ctx.getImageData(0, 0, canvas.width, canvas.height);
+      }
+
+      if (!item.src) return null;
+      const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const element = new Image();
+        element.onload = () => resolve(element);
+        element.onerror = () => reject(new Error('Image reload failed'));
+        element.src = item.src!;
+      });
+
+      const height = Math.round((image.naturalHeight / image.naturalWidth) * width);
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.drawImage(image, 0, 0, width, height);
+      return ctx.getImageData(0, 0, width, height);
+    } catch (error) {
+      console.warn('Measuring render failed, using the displayed size:', item.fileName, error);
+      return null;
+    }
   }
 
   /**
@@ -3040,11 +3258,11 @@ export class Collation implements AfterViewInit, OnDestroy {
     reference: CanvasItem,
     transform: SimilarityTransform,
     movingImage: ImageData
-  ): void {
+  ): boolean {
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
     const ctx = canvas?.getContext('2d', { willReadFrequently: true });
     const referenceCanvas = document.getElementById(reference.canvasId) as HTMLCanvasElement | null;
-    if (!canvas || !ctx || !referenceCanvas) return;
+    if (!canvas || !ctx || !referenceCanvas) return false;
 
     const targetWidth = referenceCanvas.width;
     const targetHeight = referenceCanvas.height;
@@ -3081,6 +3299,7 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     if (item.effectsApplied) this.applyEffects(item);
     this.updateLayerPreviewFromCanvas(item, canvas);
+    return true;
   }
 
   /**
@@ -3100,16 +3319,31 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.setLoading(true);
     await new Promise<void>(resolve => setTimeout(resolve, 0));
 
+    // Every source gets a line, including the ones nothing could be done for:
+    // a step that silently does nothing is indistinguishable from a broken
+    // button.
+    const reports: AlignmentReport[] = [];
+
     try {
       const referenceImage = this.readAlignmentSource(reference);
-      if (!referenceImage) return;
+      if (!referenceImage) {
+        reports.push(this.makeRefinementReport(reference, 'Image data not readable'));
+        return;
+      }
 
       for (const item of this.items) {
         if (item === reference) continue;
+
         const movingImage = this.readAlignmentSource(item);
-        if (!movingImage) continue;
+        if (!movingImage) {
+          reports.push(this.makeRefinementReport(item, 'Image data not readable'));
+          continue;
+        }
         if (movingImage.width !== referenceImage.width ||
             movingImage.height !== referenceImage.height) {
+          reports.push(this.makeRefinementReport(
+            item, 'Not in the reference grid — run “Align to reference” first'
+          ));
           continue;
         }
 
@@ -3119,15 +3353,45 @@ export class Collation implements AfterViewInit, OnDestroy {
           { scale: 1, rotation: 0, tx: 0, ty: 0 },
           this.ALIGN_FIELD_ROWS, this.ALIGN_FIELD_COLS, radius
         );
-        this.applyDisplacementField(item, field);
+        const applied = this.applyDisplacementField(item, field);
+
+        const nodes = field.flat();
+        const report = this.makeRefinementReport(
+          item, applied ? '' : 'No paper drift left to correct'
+        );
+        report.applied = applied;
+        report.score = nodes.length
+          ? nodes.reduce((sum, n) => sum + n.confidence, 0) / nodes.length
+          : 0;
+        report.shiftX = Math.round(Math.max(...nodes.map(n => Math.abs(n.dx)), 0) * 10) / 10;
+        report.shiftY = Math.round(Math.max(...nodes.map(n => Math.abs(n.dy)), 0) * 10) / 10;
+        reports.push(report);
       }
     } finally {
+      this.alignmentReports = reports;
       this.isAligning = false;
       this.setLoading(false);
     }
 
     this.scheduleLayerStageUpdate();
     this.cdr.detectChanges();
+  }
+
+  /** Skeleton of a refinement line; scale and rotation stay at zero — this
+   *  step moves paper locally, it does not rescale or turn the page. */
+  private makeRefinementReport(item: CanvasItem, note: string): AlignmentReport {
+    return {
+      itemId: item.id,
+      fileName: item.fileName,
+      kind: 'local',
+      applied: false,
+      score: 0,
+      scalePercent: 0,
+      rotationDeg: 0,
+      shiftX: 0,
+      shiftY: 0,
+      note,
+    };
   }
 
   /**
@@ -3147,13 +3411,16 @@ export class Collation implements AfterViewInit, OnDestroy {
   private applyDisplacementField(
     item: CanvasItem,
     field: { x: number; y: number; dx: number; dy: number; confidence: number }[][]
-  ): void {
-    const moved = field.flat().some(n => n.dx !== 0 || n.dy !== 0);
-    if (!moved) return;
+  ): boolean {
+    // The field is measured to a fraction of a pixel, so "did it move" cannot
+    // be a test against zero any more — a twentieth of a pixel is noise, not
+    // drift, and warping the page for it would only cost sharpness.
+    const moved = field.flat().some(n => Math.abs(n.dx) >= 0.05 || Math.abs(n.dy) >= 0.05);
+    if (!moved) return false;
 
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
     const ctx = canvas?.getContext('2d', { willReadFrequently: true });
-    if (!canvas || !ctx || !this.canReadImageData(canvas.width, canvas.height)) return;
+    if (!canvas || !ctx || !this.canReadImageData(canvas.width, canvas.height)) return false;
 
     const rows = field.length;
     const cols = field[0].length;
@@ -3210,6 +3477,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.rememberLocalTransform(item, transform, width, height);
     if (item.effectsApplied) this.applyEffects(item);
     this.refreshLayerPreview(item);
+    return true;
   }
 
   // ----- Storing and re-applying the alignment -----

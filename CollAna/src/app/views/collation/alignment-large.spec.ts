@@ -66,6 +66,47 @@ function bigPage(width = 1063, height = 1181): Canvas {
   return page;
 }
 
+/**
+ * Scan grain plus the brightness gradient a book spine leaves behind.
+ * Deterministic, so a failure is reproducible.
+ */
+function speckle(page: Canvas, seed: number, strength = 26): Canvas {
+  let state = (seed * 2654435761) & 0x7fffffff;
+  const rnd = () => { state = (state * 1103515245 + 12345) & 0x7fffffff; return state / 0x7fffffff; };
+
+  for (let y = 0; y < page.height; y++) {
+    const shade = 20 * Math.sin((y / page.height) * Math.PI);
+    for (let x = 0; x < page.width; x++) {
+      const i = (y * page.width + x) * 4;
+      const noise = (rnd() - 0.5) * strength - shade;
+      for (let c = 0; c < 3; c++) {
+        page.data[i + c] = Math.max(0, Math.min(255, page.data[i + c] + noise));
+      }
+    }
+  }
+  return page;
+}
+
+/** Soft ink edges, as a scanner's optics and a second resampling leave them. */
+function blur(page: Canvas): Canvas {
+  const src = Uint8ClampedArray.from(page.data);
+  for (let y = 1; y < page.height - 1; y++) {
+    for (let x = 1; x < page.width - 1; x++) {
+      const i = (y * page.width + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        let sum = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            sum += src[i + (dy * page.width + dx) * 4 + c];
+          }
+        }
+        page.data[i + c] = sum / 9;
+      }
+    }
+  }
+  return page;
+}
+
 function transformPage(page: Canvas, t: SimilarityTransform, outW: number, outH: number): Canvas {
   const r = resampleImage(page, outW, outH, t);
   for (let i = 0; i < r.data.length; i += 4) {
@@ -124,7 +165,10 @@ describe('alignment at import resolution', () => {
     // The diagnostics ride along on every assertion, so a regression reports
     // which stage drifted instead of only that the total got worse.
     expect(result.score, diag).toBeGreaterThan(0.6);
-    expect(error, diag).toBeLessThan(6);
+    // Under one pixel: the two sources have to lie on each other closely
+    // enough that a staff line stays a single line, not a double one. A staff
+    // line is about two pixels thick at this size.
+    expect(error, diag).toBeLessThan(1);
     expect(Math.abs(result.diagnostics.referenceSkewDeg), diag).toBeLessThan(0.1);
     expect(result.diagnostics.movingSkewDeg, diag).toBeCloseTo(0.7, 1);
   });
@@ -157,6 +201,71 @@ describe('alignment at import resolution', () => {
     // Well under half a system: anything near ±177 means it locked on wrong.
     expect(Math.abs(result.transform.ty - expected.ty), diag).toBeLessThan(systemSpacing / 3);
     expect(Math.abs(result.transform.tx - expected.tx), diag).toBeLessThan(systemSpacing / 3);
+    expect(result.score, diag).toBeGreaterThan(0.6);
+  });
+
+  /**
+   * Two sheets never differ by a whole number of pixels. If the estimate can
+   * only answer in whole ones, half a pixel is left over — and half a pixel is
+   * what turns one staff line into two faint ones, which is exactly the
+   * artefact the comparison afterwards must not be reading as a difference.
+   */
+  it('recovers a shift that falls between two pixels', () => {
+    const reference = bigPage();
+    const truth = { scale: 1.015, rotation: 0.3 * Math.PI / 180, tx: 12.4, ty: -7.6 };
+    const moving = transformPage(bigPage(), truth, 1063, 1181);
+
+    const result = estimateAlignment(reference, moving);
+    const expected = inverse(truth);
+    const error = maxCornerError(result.transform, expected, 1063, 1181);
+
+    const diag = JSON.stringify({
+      score: +result.score.toFixed(3),
+      tx: +result.transform.tx.toFixed(2),
+      ty: +result.transform.ty.toFixed(2),
+      expectedTx: +expected.tx.toFixed(2),
+      expectedTy: +expected.ty.toFixed(2),
+      cornerError: +error.toFixed(2),
+    });
+
+    // Whole-pixel answers only would leave up to half a pixel on each axis,
+    // and the fractional part of this shift is near the worst case.
+    expect(Math.abs(result.transform.tx - expected.tx), diag).toBeLessThan(0.4);
+    expect(Math.abs(result.transform.ty - expected.ty), diag).toBeLessThan(0.4);
+    expect(error, diag).toBeLessThan(1);
+  });
+
+  /**
+   * Grain and uneven lighting are what a real scan brings along, and they are
+   * what the rotation estimate chokes on: the skew is then measured on a page
+   * whose staff lines are no longer clean runs of ink. If the walk down the
+   * pyramid can only correct the shift, that rotation error survives to full
+   * resolution, where half a degree is several pixels at the page edges — the
+   * alignment is applied askew, or thrown away as untrustworthy.
+   */
+  it('keeps the rotation on a grainy scan, not just the shift', () => {
+    const reference = speckle(blur(bigPage()), 1);
+    const truth = { scale: 1.04, rotation: 0.5 * Math.PI / 180, tx: -18, ty: 25 };
+    const moving = speckle(blur(transformPage(bigPage(), truth, 1063, 1181)), 2);
+
+    const result = estimateAlignment(reference, moving);
+    const expected = inverse(truth);
+    const error = maxCornerError(result.transform, expected, 1063, 1181);
+
+    const diag = JSON.stringify({
+      score: +result.score.toFixed(3),
+      rotDeg: +((result.transform.rotation * 180) / Math.PI).toFixed(3),
+      expectedRotDeg: +((expected.rotation * 180) / Math.PI).toFixed(3),
+      cornerError: +error.toFixed(2),
+    });
+
+    // A fifth of a degree is about two pixels across this page — below what
+    // the comparison afterwards would notice.
+    const rotationErrorDeg = Math.abs((result.transform.rotation - expected.rotation) * 180 / Math.PI);
+    expect(rotationErrorDeg, diag).toBeLessThan(0.05);
+    expect(error, diag).toBeLessThan(1);
+    // Above the threshold the view applies an alignment at — see
+    // ALIGN_MIN_SCORE in collation.ts.
     expect(result.score, diag).toBeGreaterThan(0.6);
   });
 });
