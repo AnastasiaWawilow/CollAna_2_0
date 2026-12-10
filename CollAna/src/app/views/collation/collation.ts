@@ -149,6 +149,15 @@ export interface CanvasItem {
   wrapperWidth?: number;
   /** Width was set by hand at the resize handle — stop tracking the available space. */
   userResized?: boolean;
+  /**
+   * The width the user dragged this source to, if they did.
+   *
+   * Set by hand only. What a source was last *rendered* at is no use here:
+   * opening the side panel renders it smaller, and a width taken from that
+   * render would make the smaller size the new wish — which is exactly how
+   * the page used to stay small after the panel was closed again.
+   */
+  preferredWidth?: number;
   committedPerspectiveCorners?: PerspectiveCorners;
   committedPerspectiveByPage?: Map<number, PerspectiveCorners>;
   positionByPage?: Map<number, {posX: number, posY: number}>;
@@ -202,6 +211,11 @@ export interface AlignmentReport {
    */
   widthPercent?: number;
   /**
+   * Sideways lean taken out, in per cent — a page that lay askew on the
+   * glass, not one that was turned. Zero when there was none.
+   */
+  leanPercent?: number;
+  /**
    * Pixel width the two sources were measured at.
    *
    * Worth showing, because it decides whether the result can be right at
@@ -213,6 +227,9 @@ export interface AlignmentReport {
   measuredWidth?: number;
   /** The same for the reference — the two have to match to be comparable. */
   measuredReferenceWidth?: number;
+  /** Grid points the paper-drift step could measure, and how many there are. */
+  measuredNodes?: number;
+  totalNodes?: number;
   rotationDeg: number;
   shiftX: number;
   shiftY: number;
@@ -969,6 +986,9 @@ export class Collation implements AfterViewInit, OnDestroy {
         const next = Math.max(MIN_WIDTH, Math.min(maxWidth, this.resizeStartW + dx));
         if (next !== this.resizingItem!.wrapperWidth) {
           this.resizingItem!.userResized = true;
+          // What the user asked for, so the panel can give it back after
+          // taking the space away — see `fitWithoutRerender`.
+          this.resizingItem!.preferredWidth = next;
         }
         this.resizingItem!.wrapperWidth = next;
         this.applyWidth(this.resizingItem!);
@@ -1116,18 +1136,20 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (available <= 0) return;
 
     let changed = false;
-    // Once sources share the reference's pixel grid, re-rendering any of them
-    // on its own would break that grid. Widths may then only be capped.
-    const alignmentActive = this.hasAnyAlignment();
 
+    // An applied alignment used to stop the re-render: re-drawing one source
+    // on its own would indeed break the grid the two share. But this runs
+    // over every source at once, and a committed alignment is laid on again
+    // after each re-render, scaled to whatever size the canvas now has — so
+    // both pages land in the same grid again, at the new size. Stretching
+    // them by zoom instead is what left the page small and soft after the
+    // side panel had been open once.
     for (const item of this.items) {
-      // A hand-picked width stays as it is; only cap it when it no longer
-      // fits the container. Deliberately no re-render here — that would
-      // permanently resample the image down to the smaller width.
-      if (item.userResized || alignmentActive) {
-        const current = item.wrapperWidth ?? available;
-        if (current <= available) continue;
-        changed = this.clampItemWidth(item, available) || changed;
+      // A hand-picked width is the user's decision and stays; it only gets
+      // trimmed when the space no longer holds it, and given back when it
+      // does. No re-render — that would resample the image down for good.
+      if (item.userResized) {
+        changed = this.fitWithoutRerender(item, available) || changed;
         continue;
       }
 
@@ -1154,14 +1176,36 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
   }
 
-  /** Trim the display width only; the canvas resolution stays untouched. */
-  private clampItemWidth(item: CanvasItem, available: number): boolean {
+  /**
+   * Fit the display width to the space available without touching the canvas
+   * — and in both directions.
+   *
+   * Only shrinking was the old behaviour, and it left the page small for
+   * good: open the side panel once and the space it took never came back.
+   * Growing is bounded by what the source would like to be shown at, so a
+   * width the user dragged to is restored but not exceeded, and a rendered
+   * page is never blown up past its own pixels into blur.
+   */
+  private fitWithoutRerender(item: CanvasItem, available: number): boolean {
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
     const base = canvas?.width || item.width;
     if (!base) return false;
 
-    item.wrapperWidth = Math.max(MIN_WIDTH, available);
-    item.zoom = Math.max(this.MIN_ZOOM, Math.min(this.MAX_ZOOM, item.wrapperWidth / base));
+    // A hand-picked width is a wish; otherwise the source may have all the
+    // room there is, up to what the file actually holds. A PDF holds as much
+    // as you ask of it.
+    const wanted = item.preferredWidth
+      ?? (item.type === 'pdf' ? Infinity : (item.sourceWidth ?? base));
+    const target = Math.max(MIN_WIDTH, Math.min(available, wanted));
+    // The zoom has limits; the frame must not promise what the zoom cannot
+    // deliver, or the page ends partway across a frame of empty white.
+    const zoom = Math.max(this.MIN_ZOOM, Math.min(this.MAX_ZOOM, target / base));
+    const width = base * zoom;
+    const current = item.wrapperWidth ?? width;
+    if (Math.abs(current - width) < 1) return false;
+
+    item.wrapperWidth = width;
+    item.zoom = zoom;
     this.resetItemPan(item);
     this.applyWidth(item);
     return true;
@@ -1201,11 +1245,20 @@ export class Collation implements AfterViewInit, OnDestroy {
       item.width = w;
       item.height = h;
       item.effectsSupported = this.canReadImageData(w, h);
-      this.syncWrapperToCanvasWidth(item);
 
       // See renderPDFPage: redrawing resets the canvas to raw pixels.
       this.reapplyCommittedAlignment(item, canvas);
       this.reapplyCommittedLocalTransforms(item, canvas);
+
+      // Only now: laying the alignment on again resizes the canvas into the
+      // reference's grid, and the frame has to follow that size, not the one
+      // the image happened to be drawn at. Reading it too early left the
+      // moving page displayed at a slightly different scale than the
+      // reference — a page that is aligned to the pixel and looks a pixel or
+      // two out.
+      item.width = canvas.width;
+      item.height = canvas.height;
+      this.syncWrapperToCanvasWidth(item);
 
       if (item.effectsSupported) {
         item.originalImageData = ctx.getImageData(0, 0, w, h);
@@ -3015,6 +3068,19 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
+  /**
+   * Only the sources that need the user's attention.
+   *
+   * A line per source after every run was noise: the ordinary case is that
+   * it worked, and that is visible on the page itself — far better than any
+   * number, since the score means little on a page of empty staves. What is
+   * not visible is a source that was left where it was, so those keep their
+   * line, and with it the button that applies the measurement anyway.
+   */
+  get unappliedReports(): AlignmentReport[] {
+    return this.alignmentReports.filter(report => !report.applied);
+  }
+
   get canAutoAlign(): boolean {
     return this.items.length >= 2 && !this.isAligning && !!this.alignmentReference;
   }
@@ -3101,6 +3167,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     report.score = result.score;
     report.scalePercent = (t.scale - 1) * 100;
     report.widthPercent = ((t.aspect ?? 1) - 1) * 100;
+    report.leanPercent = (t.shear ?? 0) * 100;
     report.measuredWidth = movingSource.image.width;
     report.measuredReferenceWidth = referenceSource.image.width;
     if (referenceSource.fellBack || movingSource.fellBack) {
@@ -3299,6 +3366,9 @@ export class Collation implements AfterViewInit, OnDestroy {
       // A ratio between the two axes, and both sides were enlarged the same
       // way in each direction — it carries over untouched.
       aspect: transform.aspect,
+      // Pixels of x per pixel of y — a ratio, and the two sides were
+      // enlarged alike, so it carries over untouched as well.
+      shear: transform.shear,
       rotation: transform.rotation,
       tx: transform.tx / reference.factor,
       ty: transform.ty / reference.factor,
@@ -3460,24 +3530,37 @@ export class Collation implements AfterViewInit, OnDestroy {
           continue;
         }
 
-        const radius = this.localFieldSearchRadius(item);
+        const radius = this.localFieldSearchRadius(referenceImage);
         const field = estimateLocalField(
           referenceImage, movingImage,
           { scale: 1, rotation: 0, tx: 0, ty: 0 },
           this.ALIGN_FIELD_ROWS, this.ALIGN_FIELD_COLS, radius
         );
-        const applied = this.applyDisplacementField(item, field);
 
         const nodes = field.flat();
-        const report = this.makeRefinementReport(
-          item, applied ? '' : 'No paper drift left to correct'
-        );
-        report.applied = applied;
+        const measured = nodes.filter(node => node.confidence > 0).length;
+        const report = this.makeRefinementReport(item, '');
         report.score = nodes.length
           ? nodes.reduce((sum, n) => sum + n.confidence, 0) / nodes.length
           : 0;
         report.shiftX = Math.round(Math.max(...nodes.map(n => Math.abs(n.dx)), 0) * 10) / 10;
         report.shiftY = Math.round(Math.max(...nodes.map(n => Math.abs(n.dy)), 0) * 10) / 10;
+        report.measuredNodes = measured;
+        report.totalNodes = nodes.length;
+
+        // A node over an empty staff cannot be measured and is filled in from
+        // its neighbours. A few of those are fine; a page where most of the
+        // grid is guessed would be warped on the strength of guesses, which
+        // is the one thing this step must not do — the differences it would
+        // invent are exactly what the tool exists to find.
+        if (measured < nodes.length * 0.6) {
+          report.note = `Only ${measured} of ${nodes.length} points could be measured — too little to warp by`;
+          reports.push(report);
+          continue;
+        }
+
+        report.applied = this.applyDisplacementField(item, field);
+        if (!report.applied) report.note = 'No paper drift left to correct';
         reports.push(report);
       }
     } finally {
@@ -3508,12 +3591,23 @@ export class Collation implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Roughly one staff height: enough for paper drift, too little to drag a
-   * symbol onto its neighbour.
+   * How far a grid node may pull, in pixels.
+   *
+   * Under one staff height, and for a hard reason: at exactly one staff
+   * height a line lands on its neighbour, and the page looks beautifully
+   * aligned while every note is read a step too high. Below that, the worst
+   * a node can do is blur.
+   *
+   * The second reason is newer. Since the global step takes out scale,
+   * width, lean and rotation, what reaches this one is a pixel or three —
+   * measured over three page pairs: at most 2.9 px, median 1.2. A search
+   * window far wider than the error it corrects is an invitation to lock
+   * onto the wrong thing.
    */
-  private localFieldSearchRadius(item: CanvasItem): number {
-    const { h } = this.getImagePixelSize(item);
-    return Math.max(3, Math.min(12, Math.round(h / 180)));
+  private localFieldSearchRadius(reference: ImageData): number {
+    const staff = estimateStaffMetrics(buildInkMask(reference))?.staffHeight ?? 0;
+    if (staff <= 0) return 3;
+    return Math.max(2, Math.round(staff * 0.8));
   }
 
   /**
@@ -3621,11 +3715,6 @@ export class Collation implements AfterViewInit, OnDestroy {
     item.committedAlignment = undefined;
   }
 
-  /** Is any source currently held in the reference's grid? */
-  private hasAnyAlignment(): boolean {
-    return this.items.some(i => this.getCommittedAlignment(i) !== null);
-  }
-
   /**
    * Lay the alignment back onto a freshly rendered canvas, before the warps.
    * Runs at whatever resolution the canvas now has, so a page rendered at a
@@ -3641,8 +3730,15 @@ export class Collation implements AfterViewInit, OnDestroy {
     const k = canvas.width / committed.sourceWidth;
     const targetWidth = Math.max(1, Math.round(committed.targetWidth * k));
     const targetHeight = Math.max(1, Math.round(committed.targetHeight * k));
+    // Every part of the transform has to come along, not just the parts that
+    // existed when this was written. Width and lean are ratios and carry over
+    // untouched; only the shift is in pixels and scales with the canvas.
+    // Leaving the width out cost 0.9 % — a page that sat exactly right while
+    // it was small and slid apart as soon as it grew.
     const scaled: SimilarityTransform = {
       scale: committed.transform.scale,
+      aspect: committed.transform.aspect,
+      shear: committed.transform.shear,
       rotation: committed.transform.rotation,
       tx: committed.transform.tx * k,
       ty: committed.transform.ty * k,

@@ -596,9 +596,9 @@
                   </button>
                 </div>
 
-                @if (alignmentReports.length) {
+                @if (unappliedReports.length) {
                   <div class="align-reports">
-                    @for (report of alignmentReports; track report.itemId) {
+                    @for (report of unappliedReports; track report.itemId) {
                       <div
                         class="align-report"
                         [class.is-skipped]="!report.applied"
@@ -620,11 +620,15 @@
                             {{ report.rotationDeg > 0 ? '+' : '' }}{{ report.rotationDeg.toFixed(2) }}° ·
                             {{ report.shiftX }}/{{ report.shiftY }} px@if (report.widthPercent) {
                               · width {{ report.widthPercent > 0 ? '+' : '' }}{{ report.widthPercent.toFixed(2) }}%
+                            }@if (report.leanPercent) {
+                              · lean {{ report.leanPercent > 0 ? '+' : '' }}{{ report.leanPercent.toFixed(2) }}%
                             }@if (report.measuredWidth) {
                               · measured at {{ report.measuredReferenceWidth }}/{{ report.measuredWidth }} px
                             }
                           } @else {
-                            paper drift up to {{ report.shiftX }}/{{ report.shiftY }} px
+                            paper drift up to {{ report.shiftX }}/{{ report.shiftY }} px@if (report.totalNodes) {
+                              · {{ report.measuredNodes }}/{{ report.totalNodes }} points measured
+                            }
                           }
                         </div>
                         @if (report.note) {

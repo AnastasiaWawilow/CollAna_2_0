@@ -87,6 +87,17 @@ export interface SimilarityTransform {
    * `fitBarSequence` for why that distinction matters.
    */
   aspect?: number;
+  /**
+   * Sideways lean, as pixels of x per pixel of y. 0 for a plain similarity.
+   *
+   * A page that did not lie square on the glass comes out sheared, not
+   * turned: its horizontal lines stay horizontal while its vertical ones
+   * lean. Rotation cannot absorb that — it would tilt the staff lines too.
+   * Measured on three Freischütz pairs, two leaned by about half a per cent
+   * against each other and one not at all; half a per cent is four pixels
+   * across a page.
+   */
+  shear?: number;
   /** Radians, positive = counter-clockwise in image coordinates. */
   rotation: number;
   tx: number;
@@ -1178,14 +1189,17 @@ export function warpDensity(
 
   const cos = Math.cos(t.rotation);
   const sin = Math.sin(t.rotation);
-  // Inverse of p_ref = S·R·p_mov + t  →  p_mov = R(-θ)·S⁻¹·(p_ref - t)
+  // Inverse of p_ref = S·R·p_mov + t  →  p_mov = R(-θ)·S⁻¹·(p_ref - t),
+  // with S = [[scale·aspect, scale·shear], [0, scale]].
   const invX = 1 / (t.scale * (t.aspect ?? 1));
   const invY = 1 / t.scale;
+  const lean = t.shear ?? 0;
 
   for (let y = 0; y < outH; y++) {
-    const dy = (y - t.ty) * invY;
+    const rise = y - t.ty;
+    const dy = rise * invY;
     for (let x = 0; x < outW; x++) {
-      const dx = (x - t.tx) * invX;
+      const dx = (x - t.tx - lean * rise) * invX;
       const sx = cos * dx + sin * dy;
       const sy = -sin * dx + cos * dy;
       const sample = bilinear(src, sx, sy);
@@ -1501,6 +1515,77 @@ function searchHorizontally(
     best.dx += parabolaPeak(left, best.score, right);
   }
   return best;
+}
+
+/**
+ * Measure how much the page leans — the sideways offset that grows from the
+ * top of the music to the bottom.
+ *
+ * A sheet that lay a little askew on the glass is sheared, not turned: its
+ * staff lines come out horizontal, its bar lines leaning. The rotation
+ * already in hand cannot take that up, because turning the page would tilt
+ * the staves with it.
+ *
+ * Reading it off the bar lines themselves looks obvious and does not work:
+ * in a score the bar lines break between instrument groups, so the same
+ * line measured in sixteen staves is often three different lines, and the
+ * slopes scatter by two per cent — ten times what is being looked for. What
+ * does work is asking the question the alignment asks anyway, once per
+ * horizontal band: where does this strip of the page want to sit sideways?
+ * A page that leans answers with a straight line.
+ */
+function estimateShear(
+  ref: DensityMap,
+  mov: WarpedDensity,
+  tx: number,
+  ty: number,
+  radius: number,
+  minOverlapFraction: number
+): { shear: number; bands: number; uncertainty: number } | null {
+  const BANDS = 8;
+  const bandHeight = Math.floor(ref.height / BANDS);
+  if (bandHeight < 16) return null;
+
+  const ys: number[] = [];
+  const offsets: number[] = [];
+
+  for (let band = 0; band < BANDS; band++) {
+    const rect: Rect = {
+      x0: 0,
+      x1: ref.width,
+      y0: band * bandHeight,
+      y1: (band + 1) * bandHeight,
+    };
+    const bandRef = cropMap(ref, rect);
+    const bandMov = cropMap(mov, rect);
+    const found = searchHorizontally(
+      bandRef, bandMov, Math.round(tx), Math.round(ty), radius, minOverlapFraction
+    );
+    // A band of empty staves has nothing to say about the horizontal.
+    if (found.score < 0.1) continue;
+    ys.push(rect.y0 + bandHeight / 2);
+    offsets.push(found.dx);
+  }
+
+  if (ys.length < 5) return null;
+
+  const meanY = ys.reduce((a, b) => a + b, 0) / ys.length;
+  const meanX = offsets.reduce((a, b) => a + b, 0) / offsets.length;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < ys.length; i++) {
+    num += (ys[i] - meanY) * (offsets[i] - meanX);
+    den += (ys[i] - meanY) ** 2;
+  }
+  if (den <= 0) return null;
+
+  const shear = num / den;
+  let error = 0;
+  for (let i = 0; i < ys.length; i++) {
+    error += (offsets[i] - (shear * ys[i] + (meanX - shear * meanY))) ** 2;
+  }
+  const spread = Math.sqrt(error / Math.max(1, ys.length - 2));
+  return { shear, bands: ys.length, uncertainty: spread / Math.sqrt(den) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1827,6 +1912,7 @@ export function estimateAlignment(
   // sits sideways is left to the step below, which answers it in the same
   // coordinates everything else is measured in.
   let aspect = 1;
+  let shear = 0;
   let barFit: StaffSequenceFit | null = null;
 
   if (refStaff && movStaff && refStaffLines && movStaffLines && refCentres.length) {
@@ -1897,22 +1983,50 @@ export function estimateAlignment(
     const settled = searchHorizontally(
       refArea, movArea, Math.round(tx), Math.round(ty), radius, opts.minOverlapFraction
     );
-    if (settled.score > 0) {
-      tx = settled.dx;
-      // The score keeps its meaning: it is measured on the whole ink, as
-      // every other score in this module is.
-      const full = warpDensity(
-        movPyramid[0], refPyramid[0].width, refPyramid[0].height,
-        { scale, aspect, rotation, tx: 0, ty: 0 }
+    if (settled.score > 0) tx = settled.dx;
+
+    // --- take out the lean -------------------------------------------------
+    //
+    // With the page sitting where it belongs, what is left is asked band by
+    // band: a page that leans wants to sit a little further right at the
+    // bottom than at the top, and says so in a straight line. Believed only
+    // when it is three times its own uncertainty and small enough to be a
+    // scan rather than a different engraving.
+    const lean = estimateShear(
+      refArea, movArea, tx, ty,
+      Math.max(4, Math.round(refStaff.staffHeight * 2)), opts.minOverlapFraction
+    );
+    if (lean && Math.abs(lean.shear) <= 0.015 &&
+        Math.abs(lean.shear) > 3 * lean.uncertainty) {
+      shear = lean.shear;
+      // The lean was measured around the middle of the page; putting it into
+      // the transform moves everything above and below, so the sideways
+      // position has to be asked once more.
+      const straightened = warpDensity(
+        movClear.density, refPyramid[0].width, refPyramid[0].height,
+        { scale, aspect, shear, rotation, tx: 0, ty: 0 }
       );
-      score = correlate(refPyramid[0], full, Math.round(tx), Math.round(ty)).score;
+      const straightArea = region ? cropMap(straightened, region) : straightened;
+      const resettled = searchHorizontally(
+        refArea, straightArea, Math.round(tx), Math.round(ty),
+        Math.max(4, Math.round(refStaff.staffHeight * 2)), opts.minOverlapFraction
+      );
+      if (resettled.score > 0) tx = resettled.dx;
     }
+
+    // The score keeps its meaning: it is measured on the whole ink, as
+    // every other score in this module is.
+    const full = warpDensity(
+      movPyramid[0], refPyramid[0].width, refPyramid[0].height,
+      { scale, aspect, shear, rotation, tx: 0, ty: 0 }
+    );
+    score = correlate(refPyramid[0], full, Math.round(tx), Math.round(ty)).score;
   }
 
   if (score < 0.3) warnings.push('low-confidence');
 
   return {
-    transform: { scale, aspect, rotation, tx, ty },
+    transform: { scale, aspect, shear, rotation, tx, ty },
     score,
     referenceStaff: refStaff,
     movingStaff: movStaff,
@@ -2125,11 +2239,13 @@ export function resampleImage(
   const sin = Math.sin(transform.rotation);
   const invX = 1 / (transform.scale * (transform.aspect ?? 1));
   const invY = 1 / transform.scale;
+  const lean = transform.shear ?? 0;
 
   for (let y = 0; y < outH; y++) {
-    const dy = (y - transform.ty) * invY;
+    const rise = y - transform.ty;
+    const dy = rise * invY;
     for (let x = 0; x < outW; x++) {
-      const dx = (x - transform.tx) * invX;
+      const dx = (x - transform.tx - lean * rise) * invX;
       const sx = cos * dx + sin * dy;
       const sy = -sin * dx + cos * dy;
 

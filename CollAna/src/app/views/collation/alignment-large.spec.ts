@@ -299,6 +299,50 @@ describe('alignment at import resolution', () => {
   });
 
   /**
+   * A sheet that lay askew on the glass comes out sheared: its staff lines
+   * stay horizontal while everything upright leans. Rotation cannot take
+   * that up — turning the page would tilt the staves with it — and on two of
+   * three real pairs the lean was about half a per cent, four pixels across
+   * a page.
+   */
+  it('recovers a page that leans without being turned', () => {
+    const reference = barredPage();
+    const truth = { scale: 1.004, shear: 0.006, rotation: 0, tx: 7, ty: -5 };
+    const moving = transformPage(barredPage(), truth, 1063, 1181);
+
+    const result = estimateAlignment(reference, moving);
+    const recovered = result.transform.shear ?? 0;
+
+    const diag = JSON.stringify({
+      shear: +recovered.toFixed(4),
+      expected: -0.006,
+      scale: +result.transform.scale.toFixed(4),
+      score: +result.score.toFixed(3),
+    });
+
+    // Undoing a lean of +0.6 % means leaning the other way by as much.
+    expect(recovered, diag).toBeLessThan(-0.003);
+    expect(recovered, diag).toBeGreaterThan(-0.009);
+  });
+
+  /**
+   * And the other way round: a pair that does not lean must not be leaned.
+   * The measurement runs on every alignment, so a lean invented out of noise
+   * would quietly bend every page that never needed it.
+   */
+  it('leaves a square page alone', () => {
+    const reference = barredPage();
+    const truth = { scale: 1.012, rotation: 0.3 * Math.PI / 180, tx: 9, ty: -6 };
+    const moving = transformPage(barredPage(), truth, 1063, 1181);
+
+    const result = estimateAlignment(reference, moving);
+    const recovered = result.transform.shear ?? 0;
+
+    // A tenth of a per cent is under one pixel across this page.
+    expect(Math.abs(recovered), JSON.stringify({ shear: +recovered.toFixed(4) })).toBeLessThan(0.001);
+  });
+
+  /**
    * The failure mode this guards against is invisible to the score.
    *
    * Staff lines are horizontal and carry most of the ink on the page. Slide
