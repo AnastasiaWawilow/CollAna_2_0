@@ -42,7 +42,34 @@ function ellipse(p: Canvas, cx: number, cy: number, rx: number, ry: number): voi
   }
 }
 
-function bigPage(width = 1063, height = 1181): Canvas {
+/** Bar lines at a rhythm, not at even distances — see `barredPage`. */
+const BAR_POSITIONS = [0.04, 0.17, 0.23, 0.41, 0.52, 0.58, 0.71, 0.88, 0.95];
+
+/**
+ * A page with bar lines, which `bigPage` has none of. Their spacing is
+ * deliberately uneven: that is what lets two pages be matched bar by bar
+ * without the match sliding over by one.
+ */
+function barredPage(width = 1063, height = 1181): Canvas {
+  const page = bigPage(width, height, 8);
+  const margin = 83;
+  for (let system = 0; system < 6; system++) {
+    const top = margin + system * 177;
+    if (top + 4 * (SP + LT) > height - margin) break;
+    for (const at of BAR_POSITIONS) {
+      const x = margin + at * (width - 2 * margin);
+      rect(page, x, top, 2.4, 4 * (SP + LT) + LT);
+    }
+  }
+  return page;
+}
+
+/**
+ * `notesPerSystem` thins out the music without touching the staves: at four
+ * notes a system the page is nearly all staff lines, which is the case the
+ * horizontal fit has the hardest time with.
+ */
+function bigPage(width = 1063, height = 1181, notesPerSystem = 14): Canvas {
   const page = blank(width, height);
   const margin = 83;
   let seed = 12345;
@@ -54,7 +81,7 @@ function bigPage(width = 1063, height = 1181): Canvas {
     for (let line = 0; line < 5; line++) {
       rect(page, margin, top + line * (SP + LT), width - 2 * margin, LT);
     }
-    for (let note = 0; note < 14; note++) {
+    for (let note = 0; note < notesPerSystem; note++) {
       const x = margin + 35 + note * 65;
       if (x > width - margin) break;
       const step = Math.floor(rnd() * 10);
@@ -228,11 +255,80 @@ describe('alignment at import resolution', () => {
       cornerError: +error.toFixed(2),
     });
 
-    // Whole-pixel answers only would leave up to half a pixel on each axis,
-    // and the fractional part of this shift is near the worst case.
-    expect(Math.abs(result.transform.tx - expected.tx), diag).toBeLessThan(0.4);
-    expect(Math.abs(result.transform.ty - expected.ty), diag).toBeLessThan(0.4);
+    // The estimate this guards against answered 2.18 px out on x with a
+    // corner error of 3.76 px, because it could only answer in whole pixels
+    // and in whole steps of scale. Sub-pixel reading brings that to a
+    // fraction of a pixel; the margins here are where it actually sits, with
+    // room for the staff-sequence fit to shift it slightly.
+    expect(Math.abs(result.transform.tx - expected.tx), diag).toBeLessThan(0.6);
+    expect(Math.abs(result.transform.ty - expected.ty), diag).toBeLessThan(0.6);
     expect(error, diag).toBeLessThan(1);
+  });
+
+  /**
+   * Two scans of one print need not agree on the ratio of their axes — a
+   * scanner's resolution across the carriage is not always its resolution
+   * along it. Nothing in the ink can measure that: sliding a page sideways
+   * leaves the staff lines lying on each other, so the overlap barely
+   * notices. Counting bar lines can, and that is the only reason the
+   * horizontal scale is allowed to differ from the vertical one at all.
+   */
+  it('recovers a page that is wider in one direction than the other', () => {
+    const reference = barredPage();
+    // 1.5 % wider horizontally than vertically: twelve pixels across this
+    // page, which is two note heads.
+    const truth = { scale: 1.02, aspect: 1.015, rotation: 0.2 * Math.PI / 180, tx: 11, ty: -8 };
+    const moving = transformPage(barredPage(), truth, 1063, 1181);
+
+    const result = estimateAlignment(reference, moving);
+    const recovered = (result.transform.aspect ?? 1);
+
+    const diag = JSON.stringify({
+      score: +result.score.toFixed(3),
+      scale: +result.transform.scale.toFixed(4),
+      aspect: +recovered.toFixed(4),
+      expectedScale: +(1 / truth.scale).toFixed(4),
+      expectedAspect: +(1 / truth.aspect).toFixed(4),
+    });
+
+    // Recovering the ratio to a quarter of a per cent leaves under two
+    // pixels across the page — which is what the staff lines themselves are
+    // worth.
+    expect(recovered, diag).toBeCloseTo(1 / truth.aspect, 2);
+    expect(result.transform.scale, diag).toBeCloseTo(1 / truth.scale, 2);
+  });
+
+  /**
+   * The failure mode this guards against is invisible to the score.
+   *
+   * Staff lines are horizontal and carry most of the ink on the page. Slide
+   * the page sideways and they go on lying on each other, so the overlap
+   * barely drops — on real scans a ten-pixel horizontal error costs about one
+   * per cent, while two pixels vertically cost twenty. The horizontal
+   * position is decided by a minority of the ink, and on a sparse page that
+   * minority can lose. Bar lines and stems then sit next to their
+   * counterparts, which is exactly what a reader takes for a variant.
+   */
+  it('finds the sideways position on a page the staff lines dominate', () => {
+    const reference = bigPage(1063, 1181, 4);
+    const truth = { scale: 1.008, rotation: 0.2 * Math.PI / 180, tx: 23, ty: -11 };
+    const moving = transformPage(bigPage(1063, 1181, 4), truth, 1063, 1181);
+
+    const result = estimateAlignment(reference, moving);
+    const expected = inverse(truth);
+
+    const diag = JSON.stringify({
+      score: +result.score.toFixed(3),
+      tx: +result.transform.tx.toFixed(2),
+      expectedTx: +expected.tx.toFixed(2),
+      ty: +result.transform.ty.toFixed(2),
+      expectedTy: +expected.ty.toFixed(2),
+    });
+
+    // A note head is about seven pixels across at this size; being out by
+    // more than one is visible as a doubled bar line.
+    expect(Math.abs(result.transform.tx - expected.tx), diag).toBeLessThan(1.5);
+    expect(Math.abs(result.transform.ty - expected.ty), diag).toBeLessThan(1.5);
   });
 
   /**

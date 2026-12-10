@@ -67,10 +67,26 @@ export interface StaffMetrics {
 /**
  * Maps a point of the moving image into the reference image:
  *
- *   p_ref = scale · R(rotation) · p_mov + (tx, ty)
+ *   p_ref = diag(scale · aspect, scale) · R(rotation) · p_mov + (tx, ty)
  */
 export interface SimilarityTransform {
   scale: number;
+  /**
+   * The horizontal scale, as a factor on `scale`. 1 for a plain similarity,
+   * which is what everything outside the global estimate builds, so it may
+   * be left out.
+   *
+   * Two scans of one print need not agree on the ratio of their axes: a
+   * scanner's resolution across the carriage is not always exactly its
+   * resolution along it, and paper gives way more across the grain than
+   * along it. Measured on three pairs of Freischütz pages, the horizontal
+   * scale came out between 0.9 % and 3.5 % off the vertical — tens of pixels
+   * across a page, which reads as a variant where there is none.
+   *
+   * It is only ever set from counted bar lines, never from ink overlap; see
+   * `fitBarSequence` for why that distinction matters.
+   */
+  aspect?: number;
   /** Radians, positive = counter-clockwise in image coordinates. */
   rotation: number;
   tx: number;
@@ -85,6 +101,17 @@ export interface AlignmentResult {
   movingStaff: StaffMetrics | null;
   /** Machine-readable notes about what had to be guessed. */
   warnings: string[];
+  /**
+   * The vertical placement was decided by pairing the staves, not by ink
+   * overlap — see `fitStaffSequence`.
+   *
+   * It matters to whoever reads `score`. A page of mostly empty staves has
+   * little ink to overlap and scores low even when it is placed exactly
+   * right; the pairing, meanwhile, either recognised the layout or did not.
+   * An anchored estimate is therefore worth applying at a score that would
+   * otherwise be too thin to trust.
+   */
+  anchored: boolean;
   /** Intermediate values, for diagnosing an estimate that went wrong. */
   diagnostics: AlignmentDiagnostics;
 }
@@ -341,10 +368,32 @@ export function buildInkCoverage(img: ImageLike): DensityMap {
  * ink far longer than any symbol is wide. Stems are upright and their runs
  * are a pixel or two; a note head is about one staff space across.
  */
-export function suppressStaffLines(density: DensityMap, staffHeight: number): DensityMap {
+export function suppressStaffLines(
+  density: DensityMap,
+  staff: StaffMetrics
+): StaffLineRemoval {
   const { width, height } = density;
-  const minRun = Math.max(8, Math.round(staffHeight * 4));
+  const minRun = Math.max(8, Math.round(staff.staffHeight * 4));
+  // A staff line is long AND thin. The dark edge of a scan, or the shadow in
+  // the gutter of a bound volume, is just as long and would otherwise be
+  // taken for one — and since those edges differ between two scans of the
+  // same page, mistaking them is worse than leaving them.
+  const maxThickness = Math.max(2, staff.lineThickness * 2.5);
   const data = Float32Array.from(density.data);
+
+  // The runs are also the most reliable outline of the music there is:
+  // whatever lies outside them is margin, book edge or the facing page, and
+  // none of that belongs in a measurement. Collected rather than merged on
+  // the spot, because a single dark band at the edge of a scan is a long run
+  // too and would stretch the outline over the whole page — the typical run
+  // is a staff line, so the outline is taken from where most of them start
+  // and end.
+  const starts: number[] = [];
+  const ends: number[] = [];
+  const rows: number[] = [];
+  // How much line was taken out of each row — the staves seen edge-on, which
+  // is what `staffCentres` reads the layout of the page off.
+  const profile = new Float32Array(height);
 
   for (let y = 0; y < height; y++) {
     const row = y * width;
@@ -353,12 +402,517 @@ export function suppressStaffLines(density: DensityMap, staffHeight: number): De
       const inked = x < width && density.data[row + x] > 0.35;
       if (inked && start < 0) start = x;
       if (!inked && start >= 0) {
-        if (x - start >= minRun) data.fill(0, row + start, row + x);
+        if (x - start >= minRun && isThin(density, start, x, y, maxThickness)) {
+          data.fill(0, row + start, row + x);
+          profile[y] += x - start;
+          starts.push(start);
+          ends.push(x);
+          rows.push(y);
+        }
         start = -1;
       }
     }
   }
-  return { data, width, height };
+
+  return {
+    density: { data, width, height },
+    extent: outlineOf(starts, ends, rows),
+    profile,
+  };
+}
+
+/** What `suppressStaffLines` found, besides the map without the lines. */
+export interface StaffLineRemoval {
+  density: DensityMap;
+  /** Where the staff lines live — the music, without margins or book edge. */
+  extent: Rect | null;
+  /** Line pixels removed per row. */
+  profile: Float32Array;
+}
+
+/**
+ * The vertical centre of each staff, top to bottom.
+ *
+ * Five lines close together are one staff; the gap to the next one is several
+ * times larger. Reading the page this way turns it from a field of pixels
+ * into a list of positions — and a list can be matched as a sequence, which
+ * is the one way to tell the right staff from the one above it. See
+ * `fitStaffSequence`.
+ */
+export function staffCentres(profile: Float32Array, staff: StaffMetrics): number[] {
+  const height = profile.length;
+  if (height === 0) return [];
+
+  // A comb with five teeth, spaced as the staff is, slid down the page. It
+  // answers loudest where all five lines are at once, which is the middle of
+  // a staff. Looking for the lines one by one instead fails exactly where it
+  // matters most: on a densely engraved page, notation breaks the lines into
+  // fragments, and a staff that only shows three of its five goes unnoticed.
+  // Measured on two pages of the Freischütz score, counting lines found ten
+  // staves of sixteen; the comb finds all sixteen on both.
+  const response = new Float32Array(height);
+  let loudest = 0;
+  for (let y = 0; y < height; y++) {
+    let sum = 0;
+    for (let tooth = -2; tooth <= 2; tooth++) {
+      const row = Math.round(y + tooth * staff.staffHeight);
+      if (row >= 0 && row < height) sum += profile[row];
+    }
+    response[y] = sum;
+    if (sum > loudest) loudest = sum;
+  }
+  if (loudest <= 0) return [];
+
+  // One answer per staff: the separation is a whole staff, so the five teeth
+  // cannot report the same staff twice from slightly different rows.
+  const threshold = loudest * 0.35;
+  const separation = Math.max(2, Math.round(staff.staffHeight * 5));
+  const centres: number[] = [];
+
+  for (let y = 0; y < height; y++) {
+    if (response[y] < threshold) continue;
+    let isPeak = true;
+    for (let offset = -separation; offset <= separation && isPeak; offset++) {
+      const row = y + offset;
+      if (row >= 0 && row < height && response[row] > response[y]) isPeak = false;
+    }
+    if (isPeak && (!centres.length || y - centres[centres.length - 1] > separation)) {
+      centres.push(y);
+    }
+  }
+  return centres;
+}
+
+/**
+ * Where the bar lines stand, left to right.
+ *
+ * The horizontal counterpart of `staffCentres`, and needed for the same
+ * reason: ink overlap barely moves when a page slides sideways, because the
+ * staff lines go on lying on each other. Bar lines are the one upright thing
+ * on the page that repeats at known places and, unlike note stems, stands in
+ * every staff of a system at the same spot. Counting them turns the
+ * horizontal question into the same kind of question the staves answered
+ * vertically.
+ *
+ * A bar line is looked for where it has to be: inside a staff, filling it
+ * from top line to bottom line. Searching the whole page height instead
+ * finds the edge of the book and the shadow in the gutter; demanding an
+ * unbroken run finds nothing at all on a print of this age.
+ */
+export function barLinePositions(
+  density: DensityMap,
+  staff: StaffMetrics,
+  centres: number[],
+  skew: number,
+  extent: Rect | null
+): number[] {
+  const { width, height, data } = density;
+  if (!centres.length) return [];
+
+  // Just over half a staff either way: the line has to cross all five lines,
+  // and a little room is left for the staff not sitting dead centre.
+  const half = staff.staffHeight * 2.1;
+  const tilt = Math.tan(skew);
+  const filled = new Float32Array(width);
+
+  for (const centre of centres) {
+    for (let x = 0; x < width; x++) {
+      // The staff runs downhill if the page was scanned askew; the band has
+      // to follow it, or it leaves the staff halfway across the page.
+      const middle = centre + tilt * (x - width / 2);
+      const top = Math.max(0, Math.round(middle - half));
+      const bottom = Math.min(height, Math.round(middle + half));
+      if (bottom - top < 6) continue;
+
+      let ink = 0;
+      for (let y = top; y < bottom; y++) if (data[y * width + x] > 0.35) ink++;
+
+      // Most of the staff height, not all of it: old print breaks up, and a
+      // line that is whole in fourteen staves and broken in two is still a
+      // bar line.
+      const fraction = ink / (bottom - top);
+      if (fraction > 0.7) filled[x] += fraction;
+    }
+  }
+
+  // A bar line stands in several staves at once; a note stem stands in one.
+  const minimum = 0.15 * centres.length;
+  const separation = Math.max(2, Math.round(staff.staffHeight * 2.5));
+  const positions: number[] = [];
+
+  for (let x = 0; x < width; x++) {
+    if (filled[x] < minimum) continue;
+    // Outside the staves lies the margin, where the system bracket and the
+    // edge of the book look exactly like bar lines.
+    if (extent && (x < extent.x0 - staff.staffHeight || x > extent.x1 + staff.staffHeight)) {
+      continue;
+    }
+    let isPeak = true;
+    for (let offset = -separation; offset <= separation && isPeak; offset++) {
+      const column = x + offset;
+      if (column >= 0 && column < width && filled[column] > filled[x]) isPeak = false;
+    }
+    if (isPeak && (!positions.length || x - positions[positions.length - 1] > separation)) {
+      positions.push(x);
+    }
+  }
+  return positions;
+}
+
+/** A vertical mapping read off the staff layout of the two pages. */
+export interface StaffSequenceFit {
+  /** Vertical scale: y_ref = scale · y_mov + offset. */
+  scale: number;
+  offset: number;
+  /** Staves that were paired, and how well they line up afterwards. */
+  pairs: number;
+  residual: number;
+  /**
+   * Distance from the first paired item to the last, in reference pixels.
+   * With the residual it says how precise the scale is: a given spread of
+   * leftovers over a long page pins the scale down far better than the same
+   * spread over a short one.
+   */
+  span: number;
+}
+
+/**
+ * Match the two pages staff by staff, as a sequence.
+ *
+ * This is the answer to the failure that no amount of pixel matching can
+ * rule out. A score is a stack of near-identical staves, and lying one staff
+ * too high fits almost as well as lying right — on a page of mostly empty
+ * staves it fits better. The reader then compares the oboes against the
+ * clarinets and every difference found is fiction.
+ *
+ * Counting from the top settles it: the third staff is the third staff. The
+ * pairing is tried at a few offsets, in case one scan cut off a staff the
+ * other has, and the one that pairs the most staves with the least left over
+ * wins.
+ */
+export function fitStaffSequence(
+  reference: number[],
+  moving: number[]
+): StaffSequenceFit | null {
+  if (reference.length < 4 || moving.length < 4) return null;
+
+  let best: StaffSequenceFit | null = null;
+
+  for (let shift = -2; shift <= 2; shift++) {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let i = 0; i < reference.length; i++) {
+      const j = i + shift;
+      if (j >= 0 && j < moving.length) {
+        xs.push(moving[j]);
+        ys.push(reference[i]);
+      }
+    }
+    if (xs.length < 4) continue;
+
+    const meanX = xs.reduce((a, b) => a + b, 0) / xs.length;
+    const meanY = ys.reduce((a, b) => a + b, 0) / ys.length;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < xs.length; i++) {
+      num += (xs[i] - meanX) * (ys[i] - meanY);
+      den += (xs[i] - meanX) ** 2;
+    }
+    if (den <= 0) continue;
+
+    const scale = num / den;
+    const offset = meanY - scale * meanX;
+    let error = 0;
+    for (let i = 0; i < xs.length; i++) error += (ys[i] - (scale * xs[i] + offset)) ** 2;
+    const residual = Math.sqrt(error / xs.length);
+
+    // Pairing every staff is worth more than a slightly tighter fit over
+    // fewer of them — dropping a staff is how the off-by-one answer looks.
+    const candidate = {
+      scale, offset, pairs: xs.length, residual,
+      span: Math.abs(ys[ys.length - 1] - ys[0]),
+    };
+    if (!best || candidate.pairs - candidate.residual / 4 > best.pairs - best.residual / 4) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/**
+ * Match the bar lines of the two pages and read the horizontal mapping off
+ * them.
+ *
+ * Unlike the staves, bar lines cannot simply be counted off against each
+ * other: a page holds a dozen of them, print breaks some, and the detector
+ * picks up the odd thick stem besides. So every pair of bar lines on one
+ * page proposes a mapping to every pair on the other, and the proposal that
+ * puts the most of the remaining bar lines on top of one another wins. Bars
+ * are not evenly spaced — their rhythm is the music's — and that irregular
+ * spacing is what makes the winner unambiguous.
+ *
+ * `expectedScale` is the vertical scale, already known from the staves. Only
+ * mappings within `maxAnisotropy` of it are considered: the two axes of a
+ * scan may disagree by a per cent or three, not by a third.
+ */
+export function fitBarSequence(
+  reference: number[],
+  moving: number[],
+  expectedScale: number,
+  tolerance: number,
+  maxAnisotropy = 0.08
+): StaffSequenceFit | null {
+  if (reference.length < 4 || moving.length < 4) return null;
+
+  const nearest = (value: number) => {
+    let best = Infinity;
+    for (const candidate of reference) {
+      const distance = Math.abs(candidate - value);
+      if (distance < best) best = distance;
+    }
+    return best;
+  };
+
+  let bestScale = expectedScale;
+  let bestOffset = 0;
+  let bestScore = -1;
+  // The best proposal that disagrees with the winner about the scale. If one
+  // like that does nearly as well, the bar lines are too evenly spaced to be
+  // counted off against each other — shifting the whole page by one bar fits
+  // just as well, and taking the winner would be guessing. See the margin
+  // test below.
+  const rivals: Array<{ placement: number; score: number }> = [];
+  // Where a proposal puts the middle of the page. Two proposals that differ
+  // only in scale describe the same placement; one that puts the middle a
+  // bar's width further along is the rival that matters.
+  const middle = moving.reduce((sum, bar) => sum + bar, 0) / moving.length;
+  // Two bar lines far enough apart to pin a scale down; neighbours would
+  // turn a pixel of detection noise into a per cent of scale.
+  const minimumSpan = 50;
+
+  for (let i = 0; i < moving.length; i++) {
+    for (let k = i + 1; k < moving.length; k++) {
+      const movingSpan = moving[k] - moving[i];
+      if (movingSpan < minimumSpan) continue;
+
+      for (let j = 0; j < reference.length; j++) {
+        for (let l = j + 1; l < reference.length; l++) {
+          const referenceSpan = reference[l] - reference[j];
+          if (referenceSpan < minimumSpan) continue;
+
+          const scale = referenceSpan / movingSpan;
+          if (Math.abs(scale / expectedScale - 1) > maxAnisotropy) continue;
+          const offset = reference[j] - scale * moving[i];
+
+          let hits = 0;
+          let error = 0;
+          for (const bar of moving) {
+            const distance = nearest(scale * bar + offset);
+            if (distance <= tolerance) {
+              hits++;
+              error += distance * distance;
+            }
+          }
+          // Hits decide; the spread only separates proposals that tie.
+          const score = hits - Math.sqrt(error / Math.max(1, hits)) / tolerance;
+          rivals.push({ placement: scale * middle + offset, score });
+          if (score > bestScore) {
+            bestScore = score;
+            bestScale = scale;
+            bestOffset = offset;
+          }
+        }
+      }
+    }
+  }
+  if (bestScore < 0) return null;
+
+  // A page of evenly spaced bars — or a detector that found note stems
+  // rather than bars, which on music engraved in regular columns comes to
+  // the same thing — offers several proposals that fit equally well. One of
+  // them is the page shifted by a whole bar, and nothing here can tell it
+  // from the right one, so the whole measurement is dropped.
+  const winnerPlacement = bestScale * middle + bestOffset;
+  let rival = -1;
+  for (const candidate of rivals) {
+    if (Math.abs(candidate.placement - winnerPlacement) > 3 * tolerance && candidate.score > rival) {
+      rival = candidate.score;
+    }
+  }
+  if (bestScore - rival < 1) return null;
+
+  // Least squares over everything the winner caught, twice, so a bar that
+  // only just missed the tolerance can still join in.
+  let scale = bestScale;
+  let offset = bestOffset;
+  let pairs: Array<[number, number]> = [];
+
+  for (let pass = 0; pass < 3; pass++) {
+    pairs = [];
+    for (const bar of moving) {
+      const predicted = scale * bar + offset;
+      let match = 0;
+      let best = Infinity;
+      for (const candidate of reference) {
+        const distance = Math.abs(candidate - predicted);
+        if (distance < best) {
+          best = distance;
+          match = candidate;
+        }
+      }
+      if (best <= tolerance) pairs.push([bar, match]);
+    }
+    if (pairs.length < 4) return null;
+
+    const meanX = pairs.reduce((sum, p) => sum + p[0], 0) / pairs.length;
+    const meanY = pairs.reduce((sum, p) => sum + p[1], 0) / pairs.length;
+    let num = 0;
+    let den = 0;
+    for (const [x, y] of pairs) {
+      num += (x - meanX) * (y - meanY);
+      den += (x - meanX) ** 2;
+    }
+    if (den <= 0) return null;
+    scale = num / den;
+    offset = meanY - scale * meanX;
+  }
+
+  let error = 0;
+  for (const [x, y] of pairs) error += (y - (scale * x + offset)) ** 2;
+  return {
+    scale,
+    offset,
+    pairs: pairs.length,
+    residual: Math.sqrt(error / pairs.length),
+    span: Math.abs(pairs[pairs.length - 1][1] - pairs[0][1]),
+  };
+}
+
+/**
+ * Is the ink along this run thin enough to be a staff line?
+ *
+ * Sampled at a few places and judged by the middle one: where a note head or
+ * a beam sits on the line the ink is thick, but that is the exception along
+ * a line that crosses the whole system.
+ */
+function isThin(
+  density: DensityMap,
+  from: number,
+  to: number,
+  y: number,
+  maxThickness: number
+): boolean {
+  const limit = Math.ceil(maxThickness) + 2;
+  const thicknesses: number[] = [];
+
+  for (let s = 1; s <= 5; s++) {
+    const x = from + Math.round(((to - from) * s) / 6);
+    let thickness = 1;
+    for (let yy = y - 1; yy >= 0 && y - yy <= limit; yy--) {
+      if (density.data[yy * density.width + x] <= 0.35) break;
+      thickness++;
+    }
+    for (let yy = y + 1; yy < density.height && yy - y <= limit; yy++) {
+      if (density.data[yy * density.width + x] <= 0.35) break;
+      thickness++;
+    }
+    thicknesses.push(thickness);
+  }
+
+  thicknesses.sort((a, b) => a - b);
+  return thicknesses[2] <= maxThickness;
+}
+
+/**
+ * Keep a vertical shift within reach of the staff the sequence paired it
+ * with. The pixel search may polish the position; it may not pick a
+ * different staff, which it otherwise does whenever the music is sparse
+ * enough for one staff to look like the next — see `fitStaffSequence`.
+ */
+function holdToAnchor(ty: number, anchor: VerticalAnchor | null): number {
+  if (!anchor) return ty;
+  return Math.max(anchor.ty - anchor.tolerance, Math.min(anchor.ty + anchor.tolerance, ty));
+}
+
+/**
+ * The same for the scale.
+ *
+ * Measured across every staff on the page, the scale is known to a fraction
+ * of a per cent. The pixel refinement that follows is working on ink the
+ * staff lines dominate, and it will happily trade a per cent of scale for a
+ * slightly better overlap — which then drags the page half a staff out of
+ * place, because the shift has to follow the scale. Observed on exactly that
+ * pair: the staves said 0.934, the refinement left with 0.953.
+ */
+function holdScale(scale: number, anchor: ScaleAnchor | null): number {
+  if (!anchor) return scale;
+  const low = anchor.scale * (1 - anchor.tolerance);
+  const high = anchor.scale * (1 + anchor.tolerance);
+  return Math.max(low, Math.min(high, scale));
+}
+
+interface VerticalAnchor {
+  ty: number;
+  tolerance: number;
+}
+
+interface ScaleAnchor {
+  scale: number;
+  /** Relative, e.g. 0.004 for ±0.4 %. */
+  tolerance: number;
+}
+
+/** Typical distance between neighbours in an ascending list. */
+function medianGap(values: number[]): number {
+  const gaps: number[] = [];
+  for (let i = 1; i < values.length; i++) gaps.push(values[i] - values[i - 1]);
+  gaps.sort((a, b) => a - b);
+  return gaps.length ? gaps[gaps.length >> 1] : 0;
+}
+
+/** Percentile of a list, which is sorted in place. */
+function percentile(values: number[], fraction: number): number {
+  values.sort((a, b) => a - b);
+  return values[Math.min(values.length - 1, Math.max(0, Math.round(fraction * (values.length - 1))))];
+}
+
+/** The rectangle most of the staff runs live in, ignoring the odd stray one. */
+function outlineOf(starts: number[], ends: number[], rows: number[]): Rect | null {
+  if (starts.length < 8) return null;
+  const sorted = [...rows];
+  const rect = {
+    x0: percentile(starts, 0.1),
+    x1: percentile(ends, 0.9),
+    y0: percentile(sorted, 0.0),
+    y1: percentile([...rows], 1.0) + 1,
+  };
+  return rect.x1 - rect.x0 > 16 && rect.y1 - rect.y0 > 16 ? rect : null;
+}
+
+/** A rectangle in image coordinates; x1/y1 are exclusive. */
+export interface Rect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** Cut a rectangle out of a map, keeping its coverage flags if it has any. */
+function cropMap<T extends DensityMap>(map: T, rect: Rect): T {
+  const width = rect.x1 - rect.x0;
+  const height = rect.y1 - rect.y0;
+  const data = new Float32Array(width * height);
+  const valid = (map as DensityMap & { valid?: Uint8Array }).valid
+    ? new Uint8Array(width * height)
+    : undefined;
+
+  for (let y = 0; y < height; y++) {
+    const from = (y + rect.y0) * map.width + rect.x0;
+    const to = y * width;
+    data.set(map.data.subarray(from, from + width), to);
+    if (valid) valid.set((map as any).valid.subarray(from, from + width), to);
+  }
+  return (valid ? { data, valid, width, height } : { data, width, height }) as T;
 }
 
 export function maskToDensity(mask: InkMask): DensityMap {
@@ -624,17 +1178,16 @@ export function warpDensity(
 
   const cos = Math.cos(t.rotation);
   const sin = Math.sin(t.rotation);
-  const inv = 1 / t.scale;
-  // Inverse of p_ref = s·R·p_mov + t  →  p_mov = R(-θ)·(p_ref - t)/s
-  const a = cos * inv;
-  const b = sin * inv;
+  // Inverse of p_ref = S·R·p_mov + t  →  p_mov = R(-θ)·S⁻¹·(p_ref - t)
+  const invX = 1 / (t.scale * (t.aspect ?? 1));
+  const invY = 1 / t.scale;
 
   for (let y = 0; y < outH; y++) {
-    const dy = y - t.ty;
+    const dy = (y - t.ty) * invY;
     for (let x = 0; x < outW; x++) {
-      const dx = x - t.tx;
-      const sx = a * dx + b * dy;
-      const sy = -b * dx + a * dy;
+      const dx = (x - t.tx) * invX;
+      const sx = cos * dx + sin * dy;
+      const sy = -sin * dx + cos * dy;
       const sample = bilinear(src, sx, sy);
       const index = y * outW + x;
       if (Number.isNaN(sample)) continue;
@@ -915,6 +1468,41 @@ function refineOnLevel(
   return best;
 }
 
+/**
+ * Search the horizontal shift alone, over a wide range and one row at a time.
+ *
+ * Meant for the staff-free maps — see `suppressStaffLines`. The vertical fit
+ * is settled by then and must not be touched: it rests on the staff lines,
+ * which this map no longer has. A two-dimensional search of the same reach
+ * would also cost the square of the work for a question that is a line.
+ */
+function searchHorizontally(
+  ref: DensityMap,
+  mov: WarpedDensity,
+  centreX: number,
+  dy: number,
+  radius: number,
+  minOverlapFraction: number
+): { dx: number; score: number } {
+  const minOverlap = ref.width * ref.height * minOverlapFraction;
+  const scores = new Map<number, number>();
+  let best = { dx: centreX, score: -1 };
+
+  for (let dx = centreX - radius; dx <= centreX + radius; dx++) {
+    const { score, overlap } = correlate(ref, mov, dx, dy);
+    if (overlap < minOverlap) continue;
+    scores.set(dx, score);
+    if (score > best.score) best = { dx, score };
+  }
+
+  const left = scores.get(best.dx - 1);
+  const right = scores.get(best.dx + 1);
+  if (left !== undefined && right !== undefined) {
+    best.dx += parabolaPeak(left, best.score, right);
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------------------
 // Global alignment
 // ---------------------------------------------------------------------------
@@ -962,6 +1550,66 @@ export function estimateAlignment(
   const refSkew = estimateSkew(refPyramid[chooseSkewLevel(refPyramid, refStaff)], opts.maxSkew);
   const movSkew = estimateSkew(movPyramid[chooseSkewLevel(movPyramid, movStaff)], opts.maxSkew);
   let rotation = refSkew - movSkew;
+
+  // --- read both pages as a list of staves ---------------------------------
+  //
+  // This is the one measurement that can tell the right staff from the one
+  // above it, and it is needed: on a page of mostly empty staves the overlap
+  // is *higher* a staff out than it is in the right place. Measured on two
+  // prints of the Freischütz score, lying one staff too low scored 47.5 %
+  // against 44 % for the truth — the pixels cannot settle this, and anything
+  // built on them inherits the error.
+  //
+  // Counting staves from the top can settle it, because the third staff is
+  // the third staff. What comes out is both a scale, measured across every
+  // staff on the page instead of from two line thicknesses, and a vertical
+  // position the pixel search is then kept near — see `verticalAnchor`.
+  const refStaffLines = refStaff ? suppressStaffLines(refPyramid[0], refStaff) : null;
+  const movStaffLines = movStaff ? suppressStaffLines(movPyramid[0], movStaff) : null;
+  let staffFit: StaffSequenceFit | null = null;
+  let verticalAnchor: VerticalAnchor | null = null;
+  let scaleAnchor: ScaleAnchor | null = null;
+  let staffScaleRange = 0;
+  // Kept for the bar lines, which are looked for inside the staves.
+  let refCentres: number[] = [];
+  let movCentres: number[] = [];
+
+  if (refStaff && movStaff && refStaffLines && movStaffLines) {
+    refCentres = staffCentres(refStaffLines.profile, refStaff);
+    movCentres = staffCentres(movStaffLines.profile, movStaff);
+    const fit = fitStaffSequence(refCentres, movCentres);
+    const span = refCentres.length > 1 ? refCentres[refCentres.length - 1] - refCentres[0] : 0;
+
+    // A fit that leaves staves further apart than they are tall did not
+    // recognise the layout, and is not worth anchoring to.
+    if (fit && refCentres.length >= 4 && span > 0 && fit.residual <= refStaff.staffHeight * 1.5) {
+      staffFit = fit;
+      scale = fit.scale;
+      // How far the refinement may move the page off what the staves say.
+      //
+      // Half a staff was the first answer, on the grounds that anything more
+      // is the wrong staff. It is a bad answer: given that much room the
+      // refinement takes it, because the ink gets marginally happier the
+      // further the lines slide into the gaps — and the page comes to rest
+      // exactly between two staves, which is the worst place it could be.
+      //
+      // The staves themselves say where the page sits, to within the spread
+      // they leave around their own fit. Three times that spread is room to
+      // polish, and no room to wander.
+      const spacing = medianGap(refCentres);
+      verticalAnchor = {
+        ty: fit.offset,
+        tolerance: Math.min(spacing * 0.45, Math.max(refStaff.staffHeight, 3 * fit.residual)),
+      };
+      // Measured over the whole page, the scale is good to about the
+      // residual spread it over the span — far tighter than the staff
+      // heights alone can say, so the search need not open as wide.
+      staffScaleRange = Math.max(opts.scaleRefineRange / 2, (3 * fit.residual) / span);
+      // The refinement may look inside that range; it may not leave it.
+      scaleAnchor = { scale: fit.scale, tolerance: Math.max(0.002, (0.5 * fit.residual) / span) };
+    }
+  }
+
   const initialScale = scale;
 
   const levels = Math.min(refPyramid.length, movPyramid.length);
@@ -981,12 +1629,23 @@ export function estimateAlignment(
     4,
     Math.round(Math.max(coarseRef.width, coarseRef.height) * opts.coarseSearchFraction)
   );
-  const candidates = topTranslations(
+  let candidates = topTranslations(
     coarseRef, coarseWarped, coarseRadius, opts.minOverlapFraction,
     opts.coarseCandidates, 2
   );
   const coarseScore = candidates.length ? candidates[0].score : 0;
   let appliedScaleRange = 0;
+
+  // Hypotheses that sit a whole staff out are struck off here — the pixels
+  // cannot tell them from the right one, the staff sequence can. See the
+  // anchor above.
+  if (verticalAnchor) {
+    const near = candidates.filter(
+      candidate =>
+        Math.abs(candidate.dy / coarseScaleFactor - verticalAnchor!.ty) <= verticalAnchor!.tolerance
+    );
+    if (near.length) candidates = near;
+  }
 
   // --- decide between them where notes are still visible -------------------
   let tx = 0;
@@ -1014,7 +1673,7 @@ export function estimateAlignment(
       }
     }
     tx = best.tx;
-    ty = best.ty;
+    ty = holdToAnchor(best.ty, verticalAnchor);
   }
 
   // --- refine scale and rotation at a middle level -------------------------
@@ -1028,7 +1687,9 @@ export function estimateAlignment(
     const midFactor = midFactorEarly;
 
     let scaleRange: number;
-    if (refStaff && movStaff) {
+    if (staffScaleRange > 0) {
+      scaleRange = staffScaleRange;
+    } else if (refStaff && movStaff) {
       const smallest = Math.min(refStaff.staffHeight, movStaff.staffHeight);
       scaleRange = Math.max(opts.scaleRefineRange, 0.75 / smallest);
     } else {
@@ -1085,10 +1746,10 @@ export function estimateAlignment(
         }
       }
 
-      scale = bestCombo.scale;
+      scale = holdScale(bestCombo.scale, scaleAnchor);
       rotation = bestCombo.rotation;
       tx = bestCombo.tx;
-      ty = bestCombo.ty;
+      ty = holdToAnchor(bestCombo.ty, verticalAnchor);
       // Each pass narrows to the spacing of the last one, so three passes get
       // from a few percent down to roughly a tenth of a percent.
       scaleRange /= STEPS;
@@ -1138,10 +1799,10 @@ export function estimateAlignment(
       rotationStep /= 2;
     }
 
-    scale = estimate.scale;
+    scale = holdScale(estimate.scale, scaleAnchor);
     rotation = estimate.rotation;
     tx = estimate.tx;
-    ty = estimate.ty;
+    ty = holdToAnchor(estimate.ty, verticalAnchor);
     score = estimate.score;
   }
 
@@ -1154,14 +1815,109 @@ export function estimateAlignment(
     score = correlate(refPyramid[0], warped, Math.round(tx), Math.round(ty)).score;
   }
 
+  // --- measure the horizontal scale on the bar lines -----------------------
+  //
+  // The staves gave the vertical scale; they cannot give the horizontal one,
+  // and the two are not the same number. Bar lines can: they are counted and
+  // paired exactly as the staves were — see `fitBarSequence` — and what comes
+  // out is a width measured across the whole page rather than guessed from
+  // the height.
+  //
+  // Only the ratio of the two scales is taken from it. Where the page then
+  // sits sideways is left to the step below, which answers it in the same
+  // coordinates everything else is measured in.
+  let aspect = 1;
+  let barFit: StaffSequenceFit | null = null;
+
+  if (refStaff && movStaff && refStaffLines && movStaffLines && refCentres.length) {
+    const refBars = barLinePositions(
+      refPyramid[0], refStaff, refCentres, refSkew, refStaffLines.extent
+    );
+    const movBars = barLinePositions(
+      movPyramid[0], movStaff, movCentres, movSkew, movStaffLines.extent
+    );
+    // A bar line is a line, not a region: a pixel or so of slack is all the
+    // detection needs, and more would let a wrong pairing look convincing.
+    const tolerance = Math.max(4, refStaff.staffHeight * 1.2);
+    const fit = fitBarSequence(refBars, movBars, scale, tolerance);
+
+    // How precisely the bars pin the width down: the leftover spread, taken
+    // over the distance they cover.
+    const uncertainty = fit && fit.span > 0 ? fit.residual / fit.span : Infinity;
+    const difference = fit ? Math.abs(fit.scale / scale - 1) : 0;
+
+    // Three times its own uncertainty before the difference is believed. A
+    // page engraved in even columns offers the detector note stems instead
+    // of bar lines, and those are measured too coarsely to say anything
+    // about a tenth of a per cent — there, stretching the page on their word
+    // would be adding error, not removing it.
+    if (fit && fit.pairs >= 5 && fit.residual <= refStaff.staffHeight * 0.5 &&
+        difference > 3 * uncertainty) {
+      barFit = fit;
+      aspect = fit.scale / scale;
+      // The bars also say where the page sits sideways, and they say it from
+      // counted structure rather than from ink that hardly moves the score.
+      // The turn of the page is taken off: the bars were read along each
+      // page's own staves, the transform works in the reference's frame.
+      tx = fit.offset + fit.scale * Math.sin(rotation) * (movPyramid[0].height / 2);
+    }
+  }
+
+  // --- settle the horizontal fit where it can actually be decided ----------
+  //
+  // Everything up to here was judged on ink the staff lines dominate, and
+  // they say nothing about the horizontal position — see
+  // `suppressStaffLines`. So the sideways question is asked once more, of
+  // the ink that can answer it: bar lines, stems and note heads. The
+  // vertical fit stays as it is; it was decided by the lines and is right.
+  if (refStaffLines && movStaffLines && refStaff) {
+    const refClear = refStaffLines;
+    const movClear = movStaffLines;
+    const warped = warpDensity(
+      movClear.density, refPyramid[0].width, refPyramid[0].height,
+      { scale, aspect, rotation, tx: 0, ty: 0 }
+    );
+
+    // Outside the staves the two scans have nothing in common: one was shot
+    // with the facing page in frame, the other with a dark edge down the
+    // side. Those edges are upright and heavy, exactly what this search is
+    // looking for, and they would drag it off the music.
+    const region = refClear.extent;
+    const refArea = region ? cropMap(refClear.density, region) : refClear.density;
+    const movArea = region ? cropMap(warped, region) : warped;
+
+    // Far enough to cover what the soft horizontal fit can have left behind
+    // — which on two prints of one plate is tens of pixels, not a handful —
+    // and still far short of the distance to the next bar line. Where the
+    // bars have already placed the page, there is nothing left to travel and
+    // the search only polishes.
+    const radius = barFit
+      ? Math.max(4, Math.round(refStaff.staffHeight * 1.5))
+      : Math.max(12, Math.round(refStaff.staffHeight * 8));
+    const settled = searchHorizontally(
+      refArea, movArea, Math.round(tx), Math.round(ty), radius, opts.minOverlapFraction
+    );
+    if (settled.score > 0) {
+      tx = settled.dx;
+      // The score keeps its meaning: it is measured on the whole ink, as
+      // every other score in this module is.
+      const full = warpDensity(
+        movPyramid[0], refPyramid[0].width, refPyramid[0].height,
+        { scale, aspect, rotation, tx: 0, ty: 0 }
+      );
+      score = correlate(refPyramid[0], full, Math.round(tx), Math.round(ty)).score;
+    }
+  }
+
   if (score < 0.3) warnings.push('low-confidence');
 
   return {
-    transform: { scale, rotation, tx, ty },
+    transform: { scale, aspect, rotation, tx, ty },
     score,
     referenceStaff: refStaff,
     movingStaff: movStaff,
     warnings,
+    anchored: staffFit !== null,
     diagnostics: {
       referenceSkewDeg: (refSkew * 180) / Math.PI,
       movingSkewDeg: (movSkew * 180) / Math.PI,
@@ -1367,16 +2123,15 @@ export function resampleImage(
 
   const cos = Math.cos(transform.rotation);
   const sin = Math.sin(transform.rotation);
-  const inv = 1 / transform.scale;
-  const a = cos * inv;
-  const b = sin * inv;
+  const invX = 1 / (transform.scale * (transform.aspect ?? 1));
+  const invY = 1 / transform.scale;
 
   for (let y = 0; y < outH; y++) {
-    const dy = y - transform.ty;
+    const dy = (y - transform.ty) * invY;
     for (let x = 0; x < outW; x++) {
-      const dx = x - transform.tx;
-      const sx = a * dx + b * dy;
-      const sy = -b * dx + a * dy;
+      const dx = (x - transform.tx) * invX;
+      const sx = cos * dx + sin * dy;
+      const sy = -sin * dx + cos * dy;
 
       const x0 = Math.floor(sx);
       const y0 = Math.floor(sy);

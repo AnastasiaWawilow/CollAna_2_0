@@ -618,7 +618,11 @@
                           @if (report.kind === 'global') {
                             {{ report.scalePercent > 0 ? '+' : '' }}{{ report.scalePercent.toFixed(2) }}% ·
                             {{ report.rotationDeg > 0 ? '+' : '' }}{{ report.rotationDeg.toFixed(2) }}° ·
-                            {{ report.shiftX }}/{{ report.shiftY }} px
+                            {{ report.shiftX }}/{{ report.shiftY }} px@if (report.widthPercent) {
+                              · width {{ report.widthPercent > 0 ? '+' : '' }}{{ report.widthPercent.toFixed(2) }}%
+                            }@if (report.measuredWidth) {
+                              · measured at {{ report.measuredReferenceWidth }}/{{ report.measuredWidth }} px
+                            }
                           } @else {
                             paper drift up to {{ report.shiftX }}/{{ report.shiftY }} px
                           }

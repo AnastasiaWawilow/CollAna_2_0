@@ -174,6 +174,8 @@ export interface CanvasItem {
 interface AlignmentSource {
   image: ImageData;
   factor: number;
+  /** The file could not be read again; this is the canvas, effects and all. */
+  fellBack?: boolean;
 }
 
 /** What the automatic alignment did to one source, for the panel to show. */
@@ -194,6 +196,23 @@ export interface AlignmentReport {
   /** Ink overlap after alignment, 0..1. */
   score: number;
   scalePercent: number;
+  /**
+   * How much the width had to be corrected beyond the overall scale, in per
+   * cent — measured on the bar lines. Zero when the bars could not say.
+   */
+  widthPercent?: number;
+  /**
+   * Pixel width the two sources were measured at.
+   *
+   * Worth showing, because it decides whether the result can be right at
+   * all: at the width a page is displayed at, a staff is four pixels tall
+   * and the alignment settles a whole staff out — see
+   * ALIGN_TARGET_STAFF_PX. If this reads about the same as the canvas, the
+   * enlargement did not happen and the number beside it cannot be trusted.
+   */
+  measuredWidth?: number;
+  /** The same for the reference — the two have to match to be comparable. */
+  measuredReferenceWidth?: number;
   rotationDeg: number;
   shiftX: number;
   shiftY: number;
@@ -1160,11 +1179,13 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.applyWidth(item);
   }
 
-  private rerenderImageToFit(item: CanvasItem): void {
+  private rerenderImageToFit(item: CanvasItem): Promise<void> {
     const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement;
-    if (!canvas || !item.src) return;
+    if (!canvas || !item.src) return Promise.resolve();
 
+    return new Promise<void>(resolve => {
     const img = new Image();
+    img.onerror = () => resolve();
     img.onload = () => {
       const availableWidth = this.getAvailableCanvasWidth();
       const targetWidth = Math.min(availableWidth, item.width ?? availableWidth);
@@ -1209,9 +1230,11 @@ export class Collation implements AfterViewInit, OnDestroy {
       this.updateLayerPreviewFromCanvas(item, canvas);
       this.scheduleLayerStageUpdate();
       this.cdr.detectChanges();
+      resolve();
     };
 
-    img.src = item.src;
+    img.src = item.src!;
+    });
   }
 
   private getNextTintColor(): string {
@@ -3013,16 +3036,18 @@ export class Collation implements AfterViewInit, OnDestroy {
     await new Promise<void>(resolve => setTimeout(resolve, 0));
 
     try {
-      // Read at measuring resolution before anything is measured: the step
-      // is asynchronous (a page has to be rendered again), and doing it per
-      // pair would render the reference once per source.
-      const referenceSource = await this.readAlignmentSourceForMeasuring(reference);
+      // Everything is measured against the scan as it was imported, so that
+      // is what has to be on the canvas when the result is applied.
+      await this.undoAppliedAlignment(reference);
 
       for (const item of this.items) {
         if (item === reference) continue;
-        const movingSource = await this.readAlignmentSourceForMeasuring(item);
+        await this.undoAppliedAlignment(item);
+        // Both sides are read together, because what one of them can manage
+        // decides what the other should be read at — see `readAlignmentPair`.
+        const pair = await this.readAlignmentPair(reference, item);
         this.alignmentReports.push(
-          this.alignItemToReference(item, reference, referenceSource, movingSource)
+          this.alignItemToReference(item, reference, pair.reference, pair.moving)
         );
       }
     } finally {
@@ -3075,6 +3100,12 @@ export class Collation implements AfterViewInit, OnDestroy {
 
     report.score = result.score;
     report.scalePercent = (t.scale - 1) * 100;
+    report.widthPercent = ((t.aspect ?? 1) - 1) * 100;
+    report.measuredWidth = movingSource.image.width;
+    report.measuredReferenceWidth = referenceSource.image.width;
+    if (referenceSource.fellBack || movingSource.fellBack) {
+      report.note = 'Measured on the canvas — the file could not be read again';
+    }
     report.rotationDeg = (t.rotation * 180) / Math.PI;
     report.shiftX = Math.round(t.tx);
     report.shiftY = Math.round(t.ty);
@@ -3082,13 +3113,19 @@ export class Collation implements AfterViewInit, OnDestroy {
     // instead of throwing it away — see `applyReportedAlignment`.
     report.transform = t;
 
-    if (result.score < this.ALIGN_MIN_SCORE) {
+    // An anchored estimate was placed by pairing the staves, which a page of
+    // empty staves does not reward with much ink overlap — see `anchored`.
+    // Judging it by the overlap alone would throw away the one result that
+    // page can have.
+    if (result.score < this.ALIGN_MIN_SCORE && !result.anchored) {
       report.note = 'Did not lock on — apply it anyway only if the preview looks right';
       return report;
     }
     if (result.score < this.ALIGN_TRUST_SCORE) {
       report.uncertain = true;
-      report.note = 'Little agreement — applied, please check';
+      report.note = result.anchored
+        ? 'Placed by the staff layout — little ink in common, please check'
+        : 'Little agreement — applied, please check';
     } else if (result.warnings.includes('staff-metrics-unavailable')) {
       report.note = 'No staves found, scale guessed from the page';
     }
@@ -3144,15 +3181,28 @@ export class Collation implements AfterViewInit, OnDestroy {
    * into the coordinates the canvases actually use.
    */
   private async readAlignmentSourceForMeasuring(
-    item: CanvasItem
+    item: CanvasItem,
+    targetStaffHeight: number
   ): Promise<AlignmentSource | null> {
     const displayed = this.readAlignmentSource(item);
     if (!displayed) return null;
 
     const staff = estimateStaffMetrics(buildInkMask(displayed))?.staffHeight ?? 0;
-    if (staff <= 0) return { image: displayed, factor: 1 };
+    const factor = staff > 0
+      ? Math.max(1, Math.min(targetStaffHeight / staff, this.measuringHeadroom(item, displayed)))
+      : 1;
 
-    const wanted = this.ALIGN_TARGET_STAFF_PX / staff;
+    // Read again from the file even when nothing is gained in size. What is
+    // on the canvas carries whatever threshold and tint the user set on it,
+    // and a threshold set for reading can thin the staff lines away — the
+    // alignment has to measure the scan, not the view of it.
+    const measured = await this.renderSourceAtWidth(item, Math.round(displayed.width * factor));
+    if (!measured) return { image: displayed, factor: 1, fellBack: true };
+    return { image: measured, factor: measured.width / displayed.width, fellBack: false };
+  }
+
+  /** How much larger than displayed a source may be read: file and budget. */
+  private measuringHeadroom(item: CanvasItem, displayed: ImageData): number {
     const budget = Math.sqrt(
       this.ALIGN_MAX_MEASURE_PIXELS / (displayed.width * displayed.height)
     );
@@ -3161,14 +3211,74 @@ export class Collation implements AfterViewInit, OnDestroy {
     const native = item.type === 'pdf'
       ? Infinity
       : (item.sourceWidth ?? displayed.width) / displayed.width;
-    const factor = Math.min(wanted, budget, native);
+    return Math.max(1, Math.min(budget, native));
+  }
 
-    // Below this the re-render costs more than the sharper ruler is worth.
-    if (factor <= 1.1) return { image: displayed, factor: 1 };
+  /**
+   * Put a source back the way it was imported, if an alignment has been laid
+   * on it.
+   *
+   * Aligning twice must mean the same as aligning once. It did not: the
+   * measurement reads the file, while the result is applied to what is on
+   * the canvas — and after a first run that canvas already carries the
+   * alignment. The second run then laid the same correction on top of the
+   * first, the third on top of that, and each click moved the page further
+   * from where it belonged.
+   *
+   * The warps go with it. They were drawn in the grid the old alignment
+   * made; in a new one they would land somewhere else entirely. Threshold
+   * and tint are left alone — they are the user's reading of the page, not
+   * part of its geometry.
+   */
+  private async undoAppliedAlignment(item: CanvasItem): Promise<void> {
+    if (!this.getCommittedAlignment(item)) return;
 
-    const enlarged = await this.renderSourceAtWidth(item, Math.round(displayed.width * factor));
-    if (!enlarged) return { image: displayed, factor: 1 };
-    return { image: enlarged, factor: enlarged.width / displayed.width };
+    this.clearCommittedAlignment(item);
+    this.clearCommittedLocalTransforms(item);
+
+    if (item.type === 'pdf') {
+      await this.renderPDFPage(item);
+      return;
+    }
+    await this.rerenderImageToFit(item);
+  }
+
+  /**
+   * Read both sides of a comparison at one and the same staff height.
+   *
+   * Not merely each as large as it can manage: the two have to be read at
+   * the same *scale of detail*. One page read at nine pixels a staff against
+   * the other at four is the worst of both — the small one's staves are
+   * measured coarsely, and everything the match is built on comes from that
+   * coarse measurement. So whichever side can manage less sets the height
+   * for both, and the comparison stays like for like.
+   */
+  private async readAlignmentPair(
+    reference: CanvasItem,
+    moving: CanvasItem
+  ): Promise<{ reference: AlignmentSource | null; moving: AlignmentSource | null }> {
+    const displayedReference = this.readAlignmentSource(reference);
+    const displayedMoving = this.readAlignmentSource(moving);
+    if (!displayedReference || !displayedMoving) return { reference: null, moving: null };
+
+    const referenceStaff =
+      estimateStaffMetrics(buildInkMask(displayedReference))?.staffHeight ?? 0;
+    const movingStaff = estimateStaffMetrics(buildInkMask(displayedMoving))?.staffHeight ?? 0;
+
+    let target = this.ALIGN_TARGET_STAFF_PX;
+    if (referenceStaff > 0) {
+      target = Math.min(
+        target, referenceStaff * this.measuringHeadroom(reference, displayedReference)
+      );
+    }
+    if (movingStaff > 0) {
+      target = Math.min(target, movingStaff * this.measuringHeadroom(moving, displayedMoving));
+    }
+
+    return {
+      reference: await this.readAlignmentSourceForMeasuring(reference, target),
+      moving: await this.readAlignmentSourceForMeasuring(moving, target),
+    };
   }
 
   /**
@@ -3186,6 +3296,9 @@ export class Collation implements AfterViewInit, OnDestroy {
   ): SimilarityTransform {
     return {
       scale: (transform.scale * moving.factor) / reference.factor,
+      // A ratio between the two axes, and both sides were enlarged the same
+      // way in each direction — it carries over untouched.
+      aspect: transform.aspect,
       rotation: transform.rotation,
       tx: transform.tx / reference.factor,
       ty: transform.ty / reference.factor,
