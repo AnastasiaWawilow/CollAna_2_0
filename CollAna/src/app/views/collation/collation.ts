@@ -1416,7 +1416,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     reader.onload = async (e) => {
       try {
         const typedArray = new Uint8Array(e.target!.result as ArrayBuffer);
-        const pdfDoc = await pdfjsLib.getDocument(typedArray).promise;
+        const pdfDoc = await pdfjsLib.getDocument({ data: typedArray }).promise;
         const id = 'item-' + (++this.itemCounter);
         const posY = this.getNextYPosition();
         const positionByPage = new Map<number, {posX: number, posY: number}>();
@@ -1494,7 +1494,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     canvas.height = outputHeight;
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport }).promise;
+    await page.render({ canvas, canvasContext: ctx, viewport }).promise;
 
     item.width = outputWidth;
     item.height = outputHeight;
@@ -3391,7 +3391,7 @@ export class Collation implements AfterViewInit, OnDestroy {
         canvas.height = Math.ceil(viewport.height);
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) return null;
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        await page.render({ canvas, canvasContext: ctx, viewport }).promise;
         return ctx.getImageData(0, 0, canvas.width, canvas.height);
       }
 
