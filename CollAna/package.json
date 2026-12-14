@@ -21,7 +21,11 @@
     ]
   },
   "private": true,
-  "packageManager": "npm@10.8.2",
+  "packageManager": "npm@11.21.3",
+  "engines": {
+    "node": "^24.15.0 || >=26.0.0",
+    "npm": ">=11.0.0"
+  },
   "dependencies": {
     "@angular/common": "21.2.27",
     "@angular/compiler": "21.2.27",
