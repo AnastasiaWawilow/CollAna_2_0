@@ -9,8 +9,6 @@ import {
   OnDestroy,
 } from '@angular/core';
 import { NgbDropdownModule, NgbNavModule } from '@ng-bootstrap/ng-bootstrap';
-import * as pdfjsLib from 'pdfjs-dist';
-import { jsPDF } from 'jspdf';
 import {
   buildInkMask,
   estimateAlignment,
@@ -33,10 +31,31 @@ import {
 
 export type { Point2D };
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.mjs',
-  import.meta.url
-).toString();
+/**
+ * pdf.js and jsPDF are both large; neither is needed until the user actually
+ * opens a PDF source or exports one. Loading them on demand keeps them out of
+ * the initial bundle. Each loader caches its promise, so the chunk is fetched
+ * at most once per session.
+ */
+let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+
+function loadPdfjs(): Promise<typeof import('pdfjs-dist')> {
+  pdfjsPromise ??= import('pdfjs-dist').then((lib) => {
+    lib.GlobalWorkerOptions.workerSrc = new URL(
+      'pdfjs-dist/build/pdf.worker.mjs',
+      import.meta.url
+    ).toString();
+    return lib;
+  });
+  return pdfjsPromise;
+}
+
+let jsPdfPromise: Promise<typeof import('jspdf')['jsPDF']> | null = null;
+
+function loadJsPdf(): Promise<typeof import('jspdf')['jsPDF']> {
+  jsPdfPromise ??= import('jspdf').then((mod) => mod.jsPDF);
+  return jsPdfPromise;
+}
 
 export interface PerspectiveCorners {
   tl: { x: number; y: number };
@@ -1416,6 +1435,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     reader.onload = async (e) => {
       try {
         const typedArray = new Uint8Array(e.target!.result as ArrayBuffer);
+        const pdfjsLib = await loadPdfjs();
         const pdfDoc = await pdfjsLib.getDocument({ data: typedArray }).promise;
         const id = 'item-' + (++this.itemCounter);
         const posY = this.getNextYPosition();
@@ -4224,6 +4244,7 @@ export class Collation implements AfterViewInit, OnDestroy {
       const firstOrientation: 'portrait' | 'landscape' =
         firstCanvas.width >= firstCanvas.height ? 'landscape' : 'portrait';
 
+      const jsPDF = await loadJsPdf();
       const pdf = new jsPDF({
         orientation: firstOrientation,
         unit: 'mm',
