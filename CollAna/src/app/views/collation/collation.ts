@@ -18,18 +18,10 @@ import {
   type CommittedAlignment,
   type SimilarityTransform,
 } from './alignment';
-import {
-  buildControlPoints,
-  createWarpField,
-  displacementAt,
-  invertField,
-  polylineLength,
-  resamplePolyline,
-  type Point2D,
-  type WarpField,
-} from './warp-field';
-
-export type { Point2D };
+export interface Point2D {
+  x: number;
+  y: number;
+}
 
 /**
  * pdf.js and jsPDF are both large; neither is needed until the user actually
@@ -64,64 +56,34 @@ export interface PerspectiveCorners {
   bl: { x: number; y: number };
 }
 
-/** One grid point: its original place (src) and its current, dragged place (dst). */
+/** One grid point: where it reads from (src) and where it writes to (dst). */
 export interface WarpPoint {
   srcX: number; srcY: number;
   dstX: number; dstY: number;
-  /**
-   * What dragging this node by hand contributed, kept apart from its place.
-   * The free control points below move the grid too, and their contribution
-   * is recomputed whenever they change — without this, doing so would wipe
-   * out every node the user had already dragged.
-   */
-  manualDX?: number;
-  manualDY?: number;
 }
 
 /**
- * A control point placed by hand, independent of the raster.
+ * A warp bounded by an outline: a grid of displacements, faded out towards
+ * the edge of that outline.
  *
- * Three positions rather than two. `home` is where it was put down and is
- * what "has it been moved" and "reset it" refer to; `src` is the content it
- * picked up, which is only the same thing while no other free point has
- * moved that spot yet.
+ * Built by the automatic alignment — see `applyDisplacementField` — and
+ * replayed after every re-render. There is no longer a way to draw one by
+ * hand.
  */
-export interface FreePoint {
-  id: string;
-  srcX: number; srcY: number;
-  homeX: number; homeY: number;
-  dstX: number; dstY: number;
-}
-
-/** A line the user drew: a chain of control points along the stroke. */
-export interface FreeLine {
-  id: string;
-  points: FreePoint[];
-}
-
-/** Which kind of handle a press in the viewport creates. */
-export type LocalTransformTool = 'grid' | 'point' | 'line';
-
 export interface LocalTransform {
-  /** Closed lasso polygon, in image pixels. */
-  lasso: Point2D[];
-  /** Tight bounding box of the lasso — the grid is spanned across it. */
+  /** Closed boundary polygon, in image pixels. */
+  boundary: Point2D[];
+  /** Tight bounding box of the polygon — the grid is spanned across it. */
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
-  /** Lasso box plus feather margin, clipped to the image. Mask and warp loop run over this. */
+  /** Boundary box plus feather margin, clipped to the image. Mask and warp loop run over this. */
   region: { x: number; y: number; w: number; h: number };
   rows: number;
   cols: number;
   points: WarpPoint[][];
-  /** Single control points placed by hand. */
-  freePoints: FreePoint[];
-  /** Lines drawn by hand, each a chain of control points. */
-  freeLines: FreeLine[];
-  /** Width of the soft falloff towards the lasso edge, in image pixels. */
+  /** Width of the soft falloff towards the boundary, in image pixels. */
   feather: number;
-  /** Cached mask values (0..1) for `region`; depends only on lasso and feather. */
+  /** Cached mask values (0..1) for `region`; depends only on boundary and feather. */
   mask?: Float32Array;
-  /** Cached interpolation of the free control points; dropped when they change. */
-  freeField?: WarpField;
 }
 
 /**
@@ -180,10 +142,6 @@ export interface CanvasItem {
   committedPerspectiveCorners?: PerspectiveCorners;
   committedPerspectiveByPage?: Map<number, PerspectiveCorners>;
   positionByPage?: Map<number, {posX: number, posY: number}>;
-  localTransformMode?: boolean;
-  localTransform?: LocalTransform;
-  /** Undistorted state from when the mode was entered — basis for preview and cancel. */
-  _localTransformSrc?: ImageData;
   /** Warps committed on an image, in the order they were applied. */
   committedLocalTransforms?: CommittedLocalTransform[];
   /** Same per PDF page — a page keeps its warps while paging back and forth. */
@@ -275,10 +233,9 @@ const MIN_WIDTH = 200;
  * painted in `items` order — the last one ends up on top — and can be moved,
  * scaled, tinted and made partly transparent, so lower layers show through.
  *
- * Three groups of operations work on the pixels and build on each other:
+ * Two groups of operations work on the pixels and build on each other:
  *   - Effects (threshold / tint / opacity), recomputed from `originalImageData`
  *   - Perspective transform, a CSS homography over the whole item
- *   - Local transformation, a lasso-bounded warp baked into the canvas
  *
  * Change detection is explicit (`cdr.detectChanges()`): the app runs zoneless,
  * so nothing refreshes by itself after a DOM event or an async callback.
@@ -346,54 +303,6 @@ export class Collation implements AfterViewInit, OnDestroy {
     viewport: HTMLElement;
   } | null = null;
 
-  /** Active while the user is outlining the area (step 1). */
-  lassoDraw: {
-    item: CanvasItem;
-    viewport: HTMLElement;
-    points: Point2D[];
-  } | null = null;
-
-  /** Active while a grid point is being dragged (step 2). */
-  warpHandleDrag: {
-    item: CanvasItem;
-    row: number;
-    col: number;
-    startMouseX: number;
-    startMouseY: number;
-    startDstX: number;
-    startDstY: number;
-  } | null = null;
-
-  /** Active while a hand-placed control point is being dragged. */
-  freeHandleDrag: {
-    item: CanvasItem;
-    point: FreePoint;
-    startMouseX: number;
-    startMouseY: number;
-    startDstX: number;
-    startDstY: number;
-  } | null = null;
-
-  /** Active while a line is being drawn with the line tool. */
-  freeLineDraw: {
-    item: CanvasItem;
-    viewport: HTMLElement;
-    points: Point2D[];
-  } | null = null;
-
-  /**
-   * A press with the point tool: whether it becomes a control point or a pan
-   * of the view is only decided on release, by how far the mouse travelled.
-   * The image position is taken at press time — by release the view may have
-   * shifted by the few pixels that still count as a click.
-   */
-  private freePointPress: {
-    item: CanvasItem;
-    point: Point2D;
-    clientX: number;
-    clientY: number;
-  } | null = null;
-
   readonly LAYER_SCALE = 8;
 
   layerStageWidth = 480;
@@ -418,28 +327,6 @@ export class Collation implements AfterViewInit, OnDestroy {
   private readonly MAX_CANVAS_DIM = 8192;
   private readonly CANVAS_SIDE_PADDING = 32;
   private readonly VIEWPORT_MARGIN = 80;
-
-  // ----- Local transformation -----
-  /** Selectable grid densities (n×n). */
-  readonly LT_DENSITIES = [3, 4, 5, 6];
-  private readonly LT_DEFAULT_DENSITY = 4;
-  /** Smaller outlines are discarded (guards against stray clicks). */
-  private readonly LT_MIN_LASSO_PX = 12;
-  /** Minimum distance between two lasso vertices, in image pixels. */
-  private readonly LT_LASSO_MIN_STEP = 2.5;
-  /** Above this area size the drag preview renders at a coarser step. */
-  private readonly LT_FAST_PREVIEW_PIXELS = 1_400_000;
-  private localTransformPreviewScheduled = false;
-
-  /** Which tool a press in the viewport acts with, once the grid is up. */
-  ltTool: LocalTransformTool = 'grid';
-  /** Spacing of the control points a drawn line is reduced to, in image pixels. */
-  private readonly LT_LINE_SPACING = 45;
-  private readonly LT_LINE_MIN_POINTS = 3;
-  private readonly LT_LINE_MAX_POINTS = 14;
-  /** Below this travel a press counts as a click, not as a drag. */
-  private readonly LT_CLICK_SLOP_PX = 3;
-  private ltHandleSeq = 0;
 
   private readonly EFFECTS_DEBOUNCE_MS = 80;
   private readonly effectsDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -825,43 +712,12 @@ export class Collation implements AfterViewInit, OnDestroy {
     this.beginItemDrag(event, item);
   }
 
-  /**
-   * Entry point for every drag inside an item. What a drag means depends on
-   * the active mode: draw the lasso, or pan the content within the viewport.
-   */
+  /** Entry point for every drag inside an item: pans the content in the viewport. */
   onViewportMouseDown(event: MouseEvent, item: CanvasItem): void {
     if (event.button !== 0) return;
     if (item.perspectiveMode) return;
     const viewport = event.currentTarget as HTMLElement;
     if (!viewport) return;
-
-    // While the area has not been outlined yet, dragging draws the lasso.
-    // Once the grid is up, what a drag means depends on the chosen tool:
-    // with the grid tool it pans the view, as it always did.
-    if (item.localTransformMode && !item.localTransform) {
-      this.beginLassoDraw(event, item, viewport);
-      return;
-    }
-
-    if (item.localTransformMode && item.localTransform) {
-      if (this.ltTool === 'line') {
-        this.beginFreeLineDraw(event, item, viewport);
-        return;
-      }
-      // The point tool still has to allow panning, so the press is left open
-      // and resolved on release — see onMouseUp.
-      if (this.ltTool === 'point') {
-        this.freePointPress = {
-          item,
-          point: this.clampToImage(
-            item,
-            this.viewportPointToImage(item, viewport, event.clientX, event.clientY)
-          ),
-          clientX: event.clientX,
-          clientY: event.clientY,
-        };
-      }
-    }
 
     event.preventDefault();
     event.stopPropagation();
@@ -920,38 +776,6 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   @HostListener('document:mousemove', ['$event'])
   onMouseMove(event: MouseEvent): void {
-    if (this.lassoDraw) {
-      this.appendLassoPoint(event);
-      return;
-    }
-    if (this.freeLineDraw) {
-      this.appendFreeLinePoint(event);
-      return;
-    }
-    if (this.freeHandleDrag) {
-      event.preventDefault();
-      const { item, point, startMouseX, startMouseY, startDstX, startDstY } = this.freeHandleDrag;
-      const zoom = this.getZoomScale(item);
-      point.dstX = startDstX + (event.clientX - startMouseX) / zoom;
-      point.dstY = startDstY + (event.clientY - startMouseY) / zoom;
-      this.applyFreeControlPoints(item);
-      this.scheduleLocalTransformPreview(item, true);
-      return;
-    }
-    if (this.warpHandleDrag) {
-      event.preventDefault();
-      const { item, row, col, startMouseX, startMouseY, startDstX, startDstY } = this.warpHandleDrag;
-      const transform = item.localTransform;
-      if (transform) {
-        const zoom = this.getZoomScale(item);
-        const point = transform.points[row][col];
-        point.dstX = startDstX + (event.clientX - startMouseX) / zoom;
-        point.dstY = startDstY + (event.clientY - startMouseY) / zoom;
-        this.recordManualOffset(transform, point);
-        this.scheduleLocalTransformPreview(item, true);
-      }
-      return;
-    }
     if (this.perspHandleDrag) {
       event.preventDefault();
       const { item, corner, viewport } = this.perspHandleDrag;
@@ -1015,37 +839,8 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
   }
 
-  @HostListener('document:mouseup', ['$event'])
-  onMouseUp(event?: MouseEvent): void {
-    if (this.lassoDraw) {
-      this.finishLassoDraw();
-    }
-    if (this.freeLineDraw) {
-      this.finishFreeLineDraw();
-    }
-    if (this.freePointPress) {
-      const press = this.freePointPress;
-      this.freePointPress = null;
-      const travelled = event
-        ? Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY)
-        : Infinity;
-      if (travelled <= this.LT_CLICK_SLOP_PX) {
-        this.addFreePoint(press.item, press.point);
-      }
-    }
-    if (this.freeHandleDrag) {
-      const item = this.freeHandleDrag.item;
-      this.freeHandleDrag = null;
-      this.renderLocalTransform(item, false);
-      this.cdr.detectChanges();
-    }
-    if (this.warpHandleDrag) {
-      const item = this.warpHandleDrag.item;
-      this.warpHandleDrag = null;
-      // After releasing, always redraw at full resolution
-      this.renderLocalTransform(item, false);
-      this.cdr.detectChanges();
-    }
+  @HostListener('document:mouseup')
+  onMouseUp(): void {
     if (this.perspHandleDrag) {
       this.perspHandleDrag = null;
       this.cdr.detectChanges();
@@ -1080,23 +875,6 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (updated) {
       this.scheduleLayerStageUpdate();
     }
-  }
-
-  @HostListener('document:keydown.escape')
-  onEscapeKey(): void {
-    // Discard an in-progress stroke first, otherwise leave the whole mode
-    if (this.lassoDraw) {
-      this.lassoDraw = null;
-      this.cdr.detectChanges();
-      return;
-    }
-    if (this.freeLineDraw) {
-      this.freeLineDraw = null;
-      this.cdr.detectChanges();
-      return;
-    }
-    const item = this.items.find(i => i.localTransformMode);
-    if (item) this.cancelLocalTransform(item);
   }
 
   onResizeStart(event: MouseEvent, item: CanvasItem): void {
@@ -1149,7 +927,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     // Never render into an ongoing interaction: the handle is being dragged,
     // and a re-render would invalidate the snapshot the edit modes rely on.
     if (this.resizingItem || this.draggingItem) return;
-    if (this.items.some(i => i.localTransformMode || i.perspectiveMode)) return;
+    if (this.items.some(i => i.perspectiveMode)) return;
 
     const available = this.getAvailableCanvasWidth();
     if (available <= 0) return;
@@ -1583,9 +1361,6 @@ export class Collation implements AfterViewInit, OnDestroy {
     const clamped = Math.max(1, Math.min(item.totalPages, Math.trunc(targetPage)));
     if (clamped === item.currentPage) return;
 
-    // The snapshot belongs to the old page — leave the mode before re-rendering
-    if (item.localTransformMode) this.endLocalTransform(item);
-
     item.currentPage = clamped;
     await this.renderPDFPage(item);
   }
@@ -1644,7 +1419,6 @@ export class Collation implements AfterViewInit, OnDestroy {
       clearTimeout(timer);
       this.effectsDebounceTimers.delete(item.id);
     }
-    this.clearLocalTransformInteractions(item);
     this.alignmentReports = this.alignmentReports.filter(r => r.itemId !== item.id);
     if (this.alignmentReferenceId === item.id) this.alignmentReferenceId = null;
     if (item.src?.startsWith('blob:')) URL.revokeObjectURL(item.src);
@@ -2051,10 +1825,6 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   /** Enter or leave perspective mode; discards an uncommitted distortion. */
   togglePerspective(item: CanvasItem): void {
-    // The two distortion tools are mutually exclusive
-    if (!item.perspectiveMode && item.localTransformMode) {
-      this.cancelLocalTransform(item);
-    }
     if (!item.perspectiveMode) {
       item.perspectiveCorners = item.committedPerspectiveCorners
         ? this.clonePerspectiveCorners(item.committedPerspectiveCorners)
@@ -2180,184 +1950,22 @@ export class Collation implements AfterViewInit, OnDestroy {
     );
   }
 
-  // ===== LOCAL TRANSFORMATION (lasso + warp grid) =====
+  // ===== WARPING (grid + soft boundary) =====
   //
-  // Flow: freely outline an area → the grid appears → drag points → apply.
-  //
-  // The warp comes from a displacement field that is interpolated piecewise-
+  // A warp comes from a displacement field that is interpolated piecewise-
   // affinely per grid cell (two triangles per cell). That field is multiplied
-  // by a mask derived from the lasso: 1 in the core, falling softly to 0
-  // towards the edge. This guarantees that everything outside the lasso stays
-  // untouched and that no visible seam appears at the transition.
-
-  // ----- Entering / leaving the mode -----
-
-  /**
-   * Enter the mode and take the snapshot that preview and cancel work from.
-   * Leaving it again discards everything that was not committed.
-   */
-  toggleLocalTransform(item: CanvasItem): void {
-    if (item.localTransformMode) {
-      this.cancelLocalTransform(item);
-      return;
-    }
-
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
-    if (!canvas || !ctx || !this.canReadImageData(canvas.width, canvas.height)) {
-      console.warn('Local transformation is not available for this item.');
-      return;
-    }
-
-    // Only ever edit one item at a time — keeps Esc unambiguous
-    this.items.forEach(other => {
-      if (other !== item && other.localTransformMode) this.cancelLocalTransform(other);
-    });
-
-    item._localTransformSrc = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    item.localTransform = undefined;
-    item.localTransformMode = true;
-    item.perspectiveMode = false;
-    this.setActiveItem(item);
-    this.cdr.detectChanges();
-  }
-
-  /** Discards the warp and restores the state from when the mode was entered. */
-  cancelLocalTransform(item: CanvasItem): void {
-    this.restoreLocalTransformSnapshot(item);
-    this.endLocalTransform(item);
-  }
-
-  private endLocalTransform(item: CanvasItem): void {
-    item.localTransformMode = false;
-    item.localTransform = undefined;
-    item._localTransformSrc = undefined;
-    this.clearLocalTransformInteractions(item);
-    this.refreshLayerPreview(item);
-    this.scheduleLayerStageUpdate();
-    this.cdr.detectChanges();
-  }
-
-  /** Put the snapshot back on the canvas, undoing the live preview. */
-  private restoreLocalTransformSnapshot(item: CanvasItem): void {
-    const snapshot = item._localTransformSrc;
-    if (!snapshot) return;
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
-    if (!canvas || !ctx) return;
-    if (canvas.width !== snapshot.width || canvas.height !== snapshot.height) return;
-    ctx.putImageData(snapshot, 0, 0);
-  }
-
-  // ----- Step 1: outline the area -----
-
-  private beginLassoDraw(event: MouseEvent, item: CanvasItem, viewport: HTMLElement): void {
-    event.preventDefault();
-    event.stopPropagation();
-    this.setActiveItem(item);
-    const start = this.clampToImage(
-      item,
-      this.viewportPointToImage(item, viewport, event.clientX, event.clientY)
-    );
-    this.lassoDraw = { item, viewport, points: [start] };
-    this.cdr.detectChanges();
-  }
-
-  /** Collect outline vertices, thinned out by a minimum step distance. */
-  private appendLassoPoint(event: MouseEvent): void {
-    const draw = this.lassoDraw;
-    if (!draw) return;
-    event.preventDefault();
-
-    const point = this.clampToImage(
-      draw.item,
-      this.viewportPointToImage(draw.item, draw.viewport, event.clientX, event.clientY)
-    );
-    const last = draw.points[draw.points.length - 1];
-    if (Math.hypot(point.x - last.x, point.y - last.y) < this.LT_LASSO_MIN_STEP) return;
-
-    draw.points.push(point);
-    this.cdr.detectChanges();
-  }
-
-  private finishLassoDraw(): void {
-    const draw = this.lassoDraw;
-    this.lassoDraw = null;
-    if (!draw) return;
-
-    // Silently discard outlines that are too small or degenerate — the user
-    // stays in step 1 and simply draws again.
-    const transform = this.buildLocalTransform(draw.item, draw.points);
-    if (transform) draw.item.localTransform = transform;
-    this.cdr.detectChanges();
-  }
-
-  /** Back to step 1 without leaving the mode. */
-  redrawLocalTransformLasso(item: CanvasItem): void {
-    this.restoreLocalTransformSnapshot(item);
-    item.localTransform = undefined;
-    this.cdr.detectChanges();
-  }
-
-  // ----- Step 2: build and operate the grid -----
+  // by a mask derived from the boundary polygon: 1 in the core, falling
+  // softly to 0 towards the edge. This guarantees that everything outside
+  // the polygon stays untouched and that no visible seam appears at the
+  // transition.
+  //
+  // Nothing here is driven by the user any more — the only producer is the
+  // automatic alignment, see `applyDisplacementField`.
 
   /**
-   * Turn a finished outline into a warp: bounding box, grid across it, and a
-   * feather width derived from the size of the area. Null when degenerate.
-   */
-  private buildLocalTransform(item: CanvasItem, lasso: Point2D[]): LocalTransform | null {
-    if (lasso.length < 3) return null;
-
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const p of lasso) {
-      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
-      minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
-    }
-    if (maxX - minX < this.LT_MIN_LASSO_PX || maxY - minY < this.LT_MIN_LASSO_PX) return null;
-
-    const bounds = { minX, minY, maxX, maxY };
-    const shortSide = Math.min(maxX - minX, maxY - minY);
-    const transform: LocalTransform = {
-      lasso,
-      bounds,
-      region: { x: 0, y: 0, w: 0, h: 0 },
-      rows: this.LT_DEFAULT_DENSITY,
-      cols: this.LT_DEFAULT_DENSITY,
-      points: [],
-      freePoints: [],
-      freeLines: [],
-      feather: Math.max(4, Math.round(shortSide * 0.15)),
-    };
-
-    this.resetWarpGrid(transform);
-    this.updateLocalTransformRegion(item, transform);
-    return transform;
-  }
-
-  /** Lay the grid evenly over the lasso box, with zero displacement. */
-  private resetWarpGrid(transform: LocalTransform): void {
-    const { minX, minY, maxX, maxY } = transform.bounds;
-    const points: WarpPoint[][] = [];
-
-    for (let r = 0; r < transform.rows; r++) {
-      const ty = transform.rows > 1 ? r / (transform.rows - 1) : 0;
-      const row: WarpPoint[] = [];
-      for (let c = 0; c < transform.cols; c++) {
-        const tx = transform.cols > 1 ? c / (transform.cols - 1) : 0;
-        const x = minX + tx * (maxX - minX);
-        const y = minY + ty * (maxY - minY);
-        row.push({ srcX: x, srcY: y, dstX: x, dstY: y });
-      }
-      points.push(row);
-    }
-
-    transform.points = points;
-  }
-
-  /**
-   * Working region = lasso box plus feather margin, clipped to the image. The
-   * margin is needed so that blurring the mask at the polygon edge does not
-   * run into the array boundary. Invalidates the cached mask.
+   * Working region = boundary box plus feather margin, clipped to the image.
+   * The margin is needed so that blurring the mask at the polygon edge does
+   * not run into the array boundary. Invalidates the cached mask.
    */
   private updateLocalTransformRegion(item: CanvasItem, transform: LocalTransform): void {
     const { w: imgW, h: imgH } = this.getImagePixelSize(item);
@@ -2380,412 +1988,13 @@ export class Collation implements AfterViewInit, OnDestroy {
     transform.mask = undefined;
   }
 
-  /** Begin dragging a grid point; the preview follows in onMouseMove. */
-  onWarpHandleDown(event: MouseEvent, item: CanvasItem, row: number, col: number): void {
-    event.preventDefault();
-    event.stopPropagation();
-    const point = item.localTransform?.points[row][col];
-    if (!point) return;
-
-    this.warpHandleDrag = {
-      item, row, col,
-      startMouseX: event.clientX,
-      startMouseY: event.clientY,
-      startDstX: point.dstX,
-      startDstY: point.dstY,
-    };
-  }
-
-  /** Double-click resets exactly this point to its original place. */
-  onWarpHandleDblClick(event: MouseEvent, item: CanvasItem, row: number, col: number): void {
-    event.preventDefault();
-    event.stopPropagation();
-    const point = item.localTransform?.points[row][col];
-    if (!point) return;
-
-    point.manualDX = 0;
-    point.manualDY = 0;
-    this.placeGridNode(item.localTransform!, point);
-    this.renderLocalTransform(item, false);
-    this.cdr.detectChanges();
-  }
+  // ----- Mask derived from the boundary -----
 
   /**
-   * Put everything that was dragged back, keeping the outline and the
-   * hand-placed points and lines where they are — those took work to place,
-   * and wanting to undo a drag is not wanting to draw them again.
-   */
-  resetLocalTransformGrid(item: CanvasItem): void {
-    const transform = item.localTransform;
-    if (!transform) return;
-
-    for (const point of this.collectFreeControlPoints(transform)) {
-      point.dstX = point.homeX;
-      point.dstY = point.homeY;
-    }
-    this.resetWarpGrid(transform);
-    this.applyFreeControlPoints(item);
-    this.renderLocalTransform(item, false);
-    this.cdr.detectChanges();
-  }
-
-  /** Switch the grid to n×n points — a finer grid warps more locally. */
-  setLocalTransformDensity(item: CanvasItem, value: string): void {
-    const transform = item.localTransform;
-    const density = Number(value);
-    if (!transform || !Number.isFinite(density) || density === transform.rows) return;
-
-    // Carry the existing warp over to the new grid so that changing the
-    // density does not throw away the work done so far.
-    const previousPoints = transform.points;
-    const previousBounds = transform.bounds;
-
-    transform.rows = density;
-    transform.cols = density;
-    this.resetWarpGrid(transform);
-
-    for (const row of transform.points) {
-      for (const point of row) {
-        const shift = this.sampleGridDisplacement(previousPoints, previousBounds, point.srcX, point.srcY);
-        point.manualDX = shift.dx;
-        point.manualDY = shift.dy;
-      }
-    }
-    // Only the dragged share is carried over; the free control points are
-    // laid on again afterwards, or they would count twice.
-    this.applyFreeControlPoints(item);
-
-    this.renderLocalTransform(item, false);
-    this.cdr.detectChanges();
-  }
-
-  /** Width of the soft transition at the edge of the area. */
-  setLocalTransformFeather(item: CanvasItem, value: string): void {
-    const transform = item.localTransform;
-    const feather = Number(value);
-    if (!transform || !Number.isFinite(feather)) return;
-
-    transform.feather = feather;
-    this.updateLocalTransformRegion(item, transform);
-    this.scheduleLocalTransformPreview(item, true);
-  }
-
-  /** Upper bound for the slider, see updateLocalTransformRegion. */
-  getLocalTransformMaxFeather(item: CanvasItem): number {
-    const transform = item.localTransform;
-    if (!transform) return 2;
-    const shortSide = Math.min(
-      transform.bounds.maxX - transform.bounds.minX,
-      transform.bounds.maxY - transform.bounds.minY
-    );
-    return Math.max(2, Math.floor(shortSide / 3));
-  }
-
-  /**
-   * The dragged share of the field at an arbitrary image position (regular
-   * src grid). What the free control points contribute is deliberately left
-   * out: it is recomputed from them directly and would otherwise be counted
-   * a second time.
-   */
-  private sampleGridDisplacement(
-    points: WarpPoint[][],
-    bounds: LocalTransform['bounds'],
-    x: number,
-    y: number
-  ): { dx: number; dy: number } {
-    const rows = points.length;
-    const cols = points[0]?.length ?? 0;
-    if (rows === 0 || cols === 0) return { dx: 0, dy: 0 };
-
-    const spanX = bounds.maxX - bounds.minX || 1;
-    const spanY = bounds.maxY - bounds.minY || 1;
-    const gx = Math.max(0, Math.min(cols - 1, ((x - bounds.minX) / spanX) * (cols - 1)));
-    const gy = Math.max(0, Math.min(rows - 1, ((y - bounds.minY) / spanY) * (rows - 1)));
-
-    const c0 = Math.floor(gx), r0 = Math.floor(gy);
-    const c1 = Math.min(cols - 1, c0 + 1), r1 = Math.min(rows - 1, r0 + 1);
-    const fx = gx - c0, fy = gy - r0;
-    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-
-    const dx00 = points[r0][c0].manualDX ?? 0;
-    const dx10 = points[r0][c1].manualDX ?? 0;
-    const dx01 = points[r1][c0].manualDX ?? 0;
-    const dx11 = points[r1][c1].manualDX ?? 0;
-
-    const dy00 = points[r0][c0].manualDY ?? 0;
-    const dy10 = points[r0][c1].manualDY ?? 0;
-    const dy01 = points[r1][c0].manualDY ?? 0;
-    const dy11 = points[r1][c1].manualDY ?? 0;
-
-    return {
-      dx: lerp(lerp(dx00, dx10, fx), lerp(dx01, dx11, fx), fy),
-      dy: lerp(lerp(dy00, dy10, fx), lerp(dy01, dy11, fx), fy),
-    };
-  }
-
-  // ----- Points and lines placed by hand -----
-  //
-  // The grid above is a raster: its nodes sit where the spacing puts them,
-  // which is practically never on the crease that has to come out. These are
-  // the other half — control points the user places wherever the damage
-  // actually is, and lines drawn along a feature that should be straight.
-  //
-  // They do not replace the grid, they feed it. Whatever they ask for is
-  // interpolated across the area and added to every grid node, on top of
-  // whatever that node was dragged to by hand. The pixel pass below never
-  // learns that any of this happened: it still reads one regular grid.
-
-  /** Which tool the next press in the viewport acts with. */
-  setLocalTransformTool(tool: LocalTransformTool): void {
-    this.ltTool = tool;
-    this.freeLineDraw = null;
-    this.cdr.detectChanges();
-  }
-
-  /** Drop anything half-finished that still points at this item. */
-  private clearLocalTransformInteractions(item: CanvasItem): void {
-    if (this.lassoDraw?.item === item) this.lassoDraw = null;
-    if (this.warpHandleDrag?.item === item) this.warpHandleDrag = null;
-    if (this.freeLineDraw?.item === item) this.freeLineDraw = null;
-    if (this.freeHandleDrag?.item === item) this.freeHandleDrag = null;
-    if (this.freePointPress?.item === item) this.freePointPress = null;
-  }
-
-  // ----- Placing them -----
-
-  private beginFreeLineDraw(event: MouseEvent, item: CanvasItem, viewport: HTMLElement): void {
-    event.preventDefault();
-    event.stopPropagation();
-    this.setActiveItem(item);
-
-    const start = this.clampToImage(
-      item,
-      this.viewportPointToImage(item, viewport, event.clientX, event.clientY)
-    );
-    this.freeLineDraw = { item, viewport, points: [start] };
-    this.cdr.detectChanges();
-  }
-
-  private appendFreeLinePoint(event: MouseEvent): void {
-    const draw = this.freeLineDraw;
-    if (!draw) return;
-    event.preventDefault();
-
-    const point = this.clampToImage(
-      draw.item,
-      this.viewportPointToImage(draw.item, draw.viewport, event.clientX, event.clientY)
-    );
-    const last = draw.points[draw.points.length - 1];
-    if (Math.hypot(point.x - last.x, point.y - last.y) < this.LT_LASSO_MIN_STEP) return;
-
-    draw.points.push(point);
-    this.cdr.detectChanges();
-  }
-
-  /**
-   * Turn the stroke into a chain of control points.
-   *
-   * Resampled rather than kept as drawn: a freehand stroke arrives with
-   * whatever density the mouse produced, and one control point per sample
-   * would both bury the image under handles and weight the line towards
-   * wherever the hand happened to be slow.
-   */
-  private finishFreeLineDraw(): void {
-    const draw = this.freeLineDraw;
-    this.freeLineDraw = null;
-    if (!draw) return;
-
-    const transform = draw.item.localTransform;
-    const length = polylineLength(draw.points);
-
-    // Too short to be a line — a stray click should not leave a handle
-    // behind that has to be found and deleted again.
-    if (!transform || draw.points.length < 2 || length < this.LT_MIN_LASSO_PX) {
-      this.cdr.detectChanges();
-      return;
-    }
-
-    const count = Math.max(
-      this.LT_LINE_MIN_POINTS,
-      Math.min(this.LT_LINE_MAX_POINTS, Math.round(length / this.LT_LINE_SPACING) + 1)
-    );
-    const samples = resamplePolyline(draw.points, count);
-
-    transform.freeLines = [
-      ...transform.freeLines,
-      {
-        id: `l${++this.ltHandleSeq}`,
-        points: samples.map(p => this.makeFreePoint(transform, p)),
-      },
-    ];
-
-    this.applyFreeControlPoints(draw.item);
-    this.scheduleLocalTransformPreview(draw.item, false);
-  }
-
-  /** A point starts where it was placed; dragging it is what gives it a target. */
-  private addFreePoint(item: CanvasItem, point: Point2D): void {
-    const transform = item.localTransform;
-    if (!transform) return;
-
-    transform.freePoints = [...transform.freePoints, this.makeFreePoint(transform, point)];
-    this.applyFreeControlPoints(item);
-    this.cdr.detectChanges();
-  }
-
-  /**
-   * A control point at a position the user pointed at.
-   *
-   * `src` is that position run back through the field, because the preview
-   * the user is pointing at has already been moved by whatever was placed
-   * before. Taking the pointer position as a source coordinate would make
-   * the new point pick up content that has since moved elsewhere — an error
-   * the size of the correction itself, not a rounding detail.
-   */
-  private makeFreePoint(transform: LocalTransform, at: Point2D): FreePoint {
-    const source = this.collectFreeControlPoints(transform).length
-      ? invertField(this.getFreeField(transform), at)
-      : at;
-
-    return {
-      id: `p${++this.ltHandleSeq}`,
-      srcX: source.x,
-      srcY: source.y,
-      homeX: at.x,
-      homeY: at.y,
-      dstX: at.x,
-      dstY: at.y,
-    };
-  }
-
-  // ----- Operating them -----
-
-  onFreeHandleDown(event: MouseEvent, item: CanvasItem, point: FreePoint): void {
-    event.preventDefault();
-    event.stopPropagation();
-    this.setActiveItem(item);
-
-    this.freeHandleDrag = {
-      item,
-      point,
-      startMouseX: event.clientX,
-      startMouseY: event.clientY,
-      startDstX: point.dstX,
-      startDstY: point.dstY,
-    };
-  }
-
-  /** Double-click puts exactly this point back where it was placed. */
-  onFreeHandleDblClick(event: MouseEvent, item: CanvasItem, point: FreePoint): void {
-    event.preventDefault();
-    event.stopPropagation();
-
-    point.dstX = point.homeX;
-    point.dstY = point.homeY;
-    this.applyFreeControlPoints(item);
-    this.scheduleLocalTransformPreview(item, false);
-  }
-
-  /** Right-click removes it — a line drawn in the wrong place is not worth keeping. */
-  removeFreeHandle(event: MouseEvent, item: CanvasItem, point: FreePoint, line?: FreeLine): void {
-    event.preventDefault();
-    event.stopPropagation();
-
-    const transform = item.localTransform;
-    if (!transform) return;
-
-    if (line) {
-      transform.freeLines = transform.freeLines.filter(l => l !== line);
-    } else {
-      transform.freePoints = transform.freePoints.filter(p => p !== point);
-    }
-    if (this.freeHandleDrag?.point === point) this.freeHandleDrag = null;
-
-    this.applyFreeControlPoints(item);
-    this.scheduleLocalTransformPreview(item, false);
-  }
-
-  /** Drop every hand-placed point and line, keeping the grid as it is. */
-  clearFreeControlPoints(item: CanvasItem): void {
-    const transform = item.localTransform;
-    if (!transform) return;
-
-    transform.freePoints = [];
-    transform.freeLines = [];
-    this.freeHandleDrag = null;
-    this.applyFreeControlPoints(item);
-    this.scheduleLocalTransformPreview(item, false);
-  }
-
-  // ----- Feeding them into the grid -----
-
-  /** Every hand-placed control point, loose ones and those on lines. */
-  private collectFreeControlPoints(transform: LocalTransform): FreePoint[] {
-    return [...transform.freePoints, ...transform.freeLines.flatMap(line => line.points)];
-  }
-
-  /**
-   * The interpolation of the hand-placed points, cached.
-   *
-   * Rebuilding it costs little, but it is asked for once per grid node on
-   * every frame of a drag, and building it there would mean building it a
-   * few hundred times per frame.
-   */
-  private getFreeField(transform: LocalTransform): WarpField {
-    if (transform.freeField) return transform.freeField;
-
-    const control = buildControlPoints(this.collectFreeControlPoints(transform), transform.bounds);
-    transform.freeField = createWarpField(control);
-    return transform.freeField;
-  }
-
-  /**
-   * Lay the hand-placed points over the grid again.
-   *
-   * Every node ends up at its own place, plus what the free points ask for
-   * there, plus whatever the node itself was dragged by. Keeping the last
-   * term separate is what lets this run after every change without undoing
-   * the drags.
-   */
-  private applyFreeControlPoints(item: CanvasItem): void {
-    const transform = item.localTransform;
-    if (!transform) return;
-
-    transform.freeField = undefined;
-    for (const row of transform.points) {
-      for (const point of row) this.placeGridNode(transform, point);
-    }
-  }
-
-  private placeGridNode(transform: LocalTransform, point: WarpPoint): void {
-    const shift = this.freeShiftAt(transform, point.srcX, point.srcY);
-    point.dstX = point.srcX + shift.x + (point.manualDX ?? 0);
-    point.dstY = point.srcY + shift.y + (point.manualDY ?? 0);
-  }
-
-  /** What the hand-placed points ask for at a position; zero without any. */
-  private freeShiftAt(transform: LocalTransform, x: number, y: number): Point2D {
-    if (!this.collectFreeControlPoints(transform).length) return { x: 0, y: 0 };
-
-    const out: Point2D = { x: 0, y: 0 };
-    displacementAt(this.getFreeField(transform), x, y, out);
-    return out;
-  }
-
-  /** Split a node's position back into the share that came from dragging it. */
-  private recordManualOffset(transform: LocalTransform, point: WarpPoint): void {
-    const shift = this.freeShiftAt(transform, point.srcX, point.srcY);
-    point.manualDX = point.dstX - point.srcX - shift.x;
-    point.manualDY = point.dstY - point.srcY - shift.y;
-  }
-
-  // ----- Mask derived from the lasso -----
-
-  /**
-   * 1 in the core of the lasso, falling softly to 0 at the edge. The polygon
-   * area is rasterised, blurred and then remapped so the gradient lies
-   * entirely INSIDE the lasso (edge → 0). It depends only on lasso and
-   * feather and is therefore cached — per frame only the warp loop remains.
+   * 1 in the core of the boundary, falling softly to 0 at the edge. The
+   * polygon area is rasterised, blurred and then remapped so the gradient
+   * lies entirely INSIDE the polygon (edge → 0). It depends only on boundary
+   * and feather and is therefore cached.
    */
   private getLocalTransformMask(transform: LocalTransform): Float32Array | null {
     if (transform.mask) return transform.mask;
@@ -2802,9 +2011,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = '#fff';
     ctx.beginPath();
-    ctx.moveTo(transform.lasso[0].x - x, transform.lasso[0].y - y);
-    for (let i = 1; i < transform.lasso.length; i++) {
-      ctx.lineTo(transform.lasso[i].x - x, transform.lasso[i].y - y);
+    ctx.moveTo(transform.boundary[0].x - x, transform.boundary[0].y - y);
+    for (let i = 1; i < transform.boundary.length; i++) {
+      ctx.lineTo(transform.boundary[i].x - x, transform.boundary[i].y - y);
     }
     ctx.closePath();
     ctx.fill();
@@ -2936,98 +2145,6 @@ export class Collation implements AfterViewInit, OnDestroy {
       const bottom = d[i01 + ch] + (d[i11 + ch] - d[i01 + ch]) * fx;
       out[ch] = Math.round(top + (bottom - top) * fy);
     }
-  }
-
-  // ----- Preview -----
-
-  /** At most one preview render per frame while a point is being dragged. */
-  private scheduleLocalTransformPreview(item: CanvasItem, fast: boolean): void {
-    this.cdr.detectChanges();
-    if (this.localTransformPreviewScheduled) return;
-    this.localTransformPreviewScheduled = true;
-    requestAnimationFrame(() => {
-      this.localTransformPreviewScheduled = false;
-      this.renderLocalTransform(item, fast);
-    });
-  }
-
-  /** Warps the snapshot and writes the result straight into the visible canvas. */
-  private renderLocalTransform(item: CanvasItem, fast: boolean): void {
-    const src = item._localTransformSrc;
-    const transform = item.localTransform;
-    if (!src || !transform) return;
-
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
-    if (!canvas || !ctx) return;
-    if (canvas.width !== src.width || canvas.height !== src.height) return;
-
-    const out = new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
-    const area = transform.region.w * transform.region.h;
-    this.warpThroughGrid(src, out, transform, fast && area > this.LT_FAST_PREVIEW_PIXELS ? 2 : 1);
-    ctx.putImageData(out, 0, 0);
-  }
-
-  // ----- Applying -----
-
-  /**
-   * Bake the warp into the canvas. Unlike the perspective transform this
-   * really does change the pixels, so the effect base is warped along with it
-   * and the warp is recorded for later re-renders.
-   */
-  async confirmLocalTransform(item: CanvasItem): Promise<void> {
-    const src = item._localTransformSrc;
-    const transform = item.localTransform;
-
-    if (!src || !transform || !this.hasLocalTransformEdits(transform)) {
-      this.cancelLocalTransform(item);
-      return;
-    }
-
-    const canvas = document.getElementById(item.canvasId) as HTMLCanvasElement | null;
-    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
-    if (!canvas || !ctx) {
-      this.cancelLocalTransform(item);
-      return;
-    }
-
-    this.setLoading(true);
-    // Wait a tick so the spinner becomes visible before the heavy work starts
-    await new Promise<void>(resolve => setTimeout(resolve, 0));
-
-    try {
-      const warped = new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
-      this.warpThroughGrid(src, warped, transform, 1);
-      ctx.putImageData(warped, 0, 0);
-
-      // Warp the effect base along with it so threshold/tint keep computing
-      // from the correct source image afterwards.
-      const base = item.originalImageData;
-      if (base && base.width === src.width && base.height === src.height) {
-        const warpedBase = new ImageData(new Uint8ClampedArray(base.data), base.width, base.height);
-        this.warpThroughGrid(base, warpedBase, transform, 1);
-        item.originalImageData = warpedBase;
-      } else {
-        item.originalImageData = new ImageData(
-          new Uint8ClampedArray(warped.data), warped.width, warped.height
-        );
-      }
-
-      // Remember it so the warp survives a re-render (page change, resize) —
-      // living on the canvas alone it would be discarded.
-      this.rememberLocalTransform(item, transform, canvas.width, canvas.height);
-    } finally {
-      this.setLoading(false);
-    }
-
-    this.endLocalTransform(item);
-  }
-
-  /** Has anything actually been moved? */
-  private hasLocalTransformEdits(transform: LocalTransform): boolean {
-    return transform.points.some(row =>
-      row.some(p => p.dstX !== p.srcX || p.dstY !== p.srcY)
-    );
   }
 
   // ===== AUTOMATIC ALIGNMENT =====
@@ -3632,8 +2749,8 @@ export class Collation implements AfterViewInit, OnDestroy {
 
   /**
    * Turn a displacement field into a warp over the whole page and commit it
-   * through the existing local-transformation machinery, so it is stored and
-   * re-applied like any other warp.
+   * through the warp machinery above, so it is stored and re-applied like
+   * any other warp.
    */
   private applyDisplacementField(
     item: CanvasItem,
@@ -3654,9 +2771,9 @@ export class Collation implements AfterViewInit, OnDestroy {
     const width = canvas.width;
     const height = canvas.height;
 
-    // The lasso covers the whole page: this warp is not a local repair but a
-    // correction of the entire sheet.
-    const lasso: Point2D[] = [
+    // The boundary covers the whole page: this warp is not a local repair
+    // but a correction of the entire sheet.
+    const boundary: Point2D[] = [
       { x: 0, y: 0 }, { x: width - 1, y: 0 },
       { x: width - 1, y: height - 1 }, { x: 0, y: height - 1 },
     ];
@@ -3677,9 +2794,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     }
 
     const transform: LocalTransform = {
-      lasso,
-      freePoints: [],
-      freeLines: [],
+      boundary,
       bounds: { minX: 0, minY: 0, maxX: width - 1, maxY: height - 1 },
       region: { x: 0, y: 0, w: width, h: height },
       rows,
@@ -3821,22 +2936,15 @@ export class Collation implements AfterViewInit, OnDestroy {
     item.committedLocalTransforms = undefined;
   }
 
-  /**
-   * Deep copy without the mask — the mask is recomputed on demand. The
-   * hand-placed points and lines are left behind on purpose: what they do is
-   * already baked into the grid, and a committed warp is only ever replayed,
-   * never edited again.
-   */
+  /** Deep copy without the mask — the mask is recomputed on demand. */
   private cloneLocalTransform(transform: LocalTransform): LocalTransform {
     return {
-      lasso: transform.lasso.map(p => ({ x: p.x, y: p.y })),
+      boundary: transform.boundary.map(p => ({ x: p.x, y: p.y })),
       bounds: { ...transform.bounds },
       region: { ...transform.region },
       rows: transform.rows,
       cols: transform.cols,
       points: transform.points.map(row => row.map(p => ({ ...p }))),
-      freePoints: [],
-      freeLines: [],
       feather: transform.feather,
     };
   }
@@ -3859,7 +2967,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     const transform = this.cloneLocalTransform(committed.transform);
 
     if (sx !== 1 || sy !== 1) {
-      transform.lasso = transform.lasso.map(p => ({ x: p.x * sx, y: p.y * sy }));
+      transform.boundary = transform.boundary.map(p => ({ x: p.x * sx, y: p.y * sy }));
       transform.bounds = {
         minX: transform.bounds.minX * sx,
         maxX: transform.bounds.maxX * sx,
@@ -3908,7 +3016,7 @@ export class Collation implements AfterViewInit, OnDestroy {
     if (applied) ctx.putImageData(current, 0, 0);
   }
 
-  // ----- Geometry for the template -----
+  // ----- Canvas geometry -----
 
   /** Size of the canvas bitmap — the coordinate space every warp lives in. */
   private getImagePixelSize(item: CanvasItem): { w: number; h: number } {
@@ -3919,172 +3027,11 @@ export class Collation implements AfterViewInit, OnDestroy {
     };
   }
 
-  /** Screen coordinates → image pixels, undoing pan and zoom. */
-  private viewportPointToImage(
-    item: CanvasItem,
-    viewport: HTMLElement,
-    clientX: number,
-    clientY: number
-  ): Point2D {
-    const rect = viewport.getBoundingClientRect();
-    const zoom = this.getZoomScale(item);
-    return {
-      x: (clientX - rect.left - (item.panX ?? 0)) / zoom,
-      y: (clientY - rect.top - (item.panY ?? 0)) / zoom,
-    };
-  }
-
-  /** Keep a point inside the image so the outline cannot leave it. */
-  private clampToImage(item: CanvasItem, p: Point2D): Point2D {
-    const { w, h } = this.getImagePixelSize(item);
-    return { x: Math.max(0, Math.min(w, p.x)), y: Math.max(0, Math.min(h, p.y)) };
-  }
-
-  /** Lasso — finished or in progress — as an SVG point list in screen coordinates. */
-  getLassoPoints(item: CanvasItem): string {
-    const points = this.lassoDraw?.item === item
-      ? this.lassoDraw.points
-      : item.localTransform?.lasso;
-    if (!points?.length) return '';
-
-    const zoom = this.getZoomScale(item);
-    const panX = item.panX ?? 0;
-    const panY = item.panY ?? 0;
-    return points.map(p => `${panX + p.x * zoom},${panY + p.y * zoom}`).join(' ');
-  }
-
-  /** Grid as SVG polylines in screen coordinates, for the overlay. */
-  getWarpGridLines(item: CanvasItem): string[] {
-    const transform = item.localTransform;
-    if (!transform) return [];
-
-    const zoom = this.getZoomScale(item);
-    const panX = item.panX ?? 0;
-    const panY = item.panY ?? 0;
-    const toScreen = (p: WarpPoint) => `${panX + p.dstX * zoom},${panY + p.dstY * zoom}`;
-
-    const lines: string[] = [];
-    for (let r = 0; r < transform.rows; r++) {
-      lines.push(transform.points[r].map(toScreen).join(' '));
-    }
-    for (let c = 0; c < transform.cols; c++) {
-      lines.push(transform.points.map(row => toScreen(row[c])).join(' '));
-    }
-    return lines;
-  }
-
-  /** Draggable grid points in screen coordinates; `moved` styles the used ones. */
-  getWarpHandles(item: CanvasItem): { row: number; col: number; x: number; y: number; moved: boolean }[] {
-    const transform = item.localTransform;
-    if (!transform) return [];
-
-    const zoom = this.getZoomScale(item);
-    const panX = item.panX ?? 0;
-    const panY = item.panY ?? 0;
-    const handles: { row: number; col: number; x: number; y: number; moved: boolean }[] = [];
-
-    for (let r = 0; r < transform.rows; r++) {
-      for (let c = 0; c < transform.cols; c++) {
-        const p = transform.points[r][c];
-        handles.push({
-          row: r,
-          col: c,
-          x: panX + p.dstX * zoom,
-          y: panY + p.dstY * zoom,
-          moved: p.dstX !== p.srcX || p.dstY !== p.srcY,
-        });
-      }
-    }
-    return handles;
-  }
-
-  /** Stroke in progress with the line tool, in screen coordinates. */
-  getFreeLineDrawPoints(item: CanvasItem): string {
-    if (this.freeLineDraw?.item !== item) return '';
-    return this.toScreenPoints(item, this.freeLineDraw.points);
-  }
-
-  /** Each hand-drawn line as it stands now, in screen coordinates. */
-  getFreeLinePaths(item: CanvasItem): { id: string; points: string }[] {
-    const transform = item.localTransform;
-    if (!transform) return [];
-
-    return transform.freeLines.map(line => ({
-      id: line.id,
-      points: this.toScreenPoints(
-        item,
-        line.points.map(p => ({ x: p.dstX, y: p.dstY }))
-      ),
-    }));
-  }
-
-  /**
-   * Every hand-placed control point in screen coordinates. `line` comes
-   * along so a right-click can take the whole line with it — removing a
-   * drawn line one point at a time would be busywork.
-   */
-  getFreeHandles(item: CanvasItem): {
-    id: string;
-    point: FreePoint;
-    line?: FreeLine;
-    x: number;
-    y: number;
-    moved: boolean;
-  }[] {
-    const transform = item.localTransform;
-    if (!transform) return [];
-
-    const zoom = this.getZoomScale(item);
-    const panX = item.panX ?? 0;
-    const panY = item.panY ?? 0;
-    const toHandle = (point: FreePoint, line?: FreeLine) => ({
-      id: point.id,
-      point,
-      line,
-      x: panX + point.dstX * zoom,
-      y: panY + point.dstY * zoom,
-      moved: point.dstX !== point.homeX || point.dstY !== point.homeY,
-    });
-
-    return [
-      ...transform.freePoints.map(point => toHandle(point)),
-      ...transform.freeLines.flatMap(line => line.points.map(point => toHandle(point, line))),
-    ];
-  }
-
-  hasFreeControlPoints(item: CanvasItem): boolean {
-    const transform = item.localTransform;
-    if (!transform) return false;
-    return transform.freePoints.length > 0 || transform.freeLines.length > 0;
-  }
-
-  private toScreenPoints(item: CanvasItem, points: Point2D[]): string {
-    const zoom = this.getZoomScale(item);
-    const panX = item.panX ?? 0;
-    const panY = item.panY ?? 0;
-    return points.map(p => `${panX + p.x * zoom},${panY + p.y * zoom}`).join(' ');
-  }
-
-  /** Instruction text of the mode bar, depending on the step and the tool. */
-  getLocalTransformHint(item: CanvasItem): string {
-    if (!item.localTransform) {
-      return 'Draw a line around the area you want to straighten.';
-    }
-    if (this.ltTool === 'point') {
-      return 'Click to set a point of your own, then drag it. A point left in place holds its surroundings.';
-    }
-    if (this.ltTool === 'line') {
-      return 'Draw a line along a feature that should be straight, then drag the part that is off.';
-    }
-    return 'Drag points to warp · double-click a point to reset it · drag empty space to pan the view.';
-  }
-
   /**
    * Back to the imported state: drop perspective and committed warps, reload
    * the source and redetermine the effect defaults from it.
    */
   async restoreOriginalImage(item: CanvasItem): Promise<void> {
-    if (item.localTransformMode) this.endLocalTransform(item);
     item.perspectiveMode = false;
     item.perspectiveCorners = undefined;
     item.committedPerspectiveCorners = undefined;
